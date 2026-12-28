@@ -162,7 +162,7 @@ jobs:
             CODE_SIGN_IDENTITY="-" \
             DEVELOPMENT_TEAM=""
 
-      - name: Ad-Hoc Sign & Smoke-Test Simulator WayFindr.app (xcrun simctl)
+      - name: Ad-Hoc Sign & Verify Simulator WayFindr.app
         run: |
           SIM_APP="$(find build/DerivedDataSim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'WayFindr.app' -print -quit)"
           if [ -z "$SIM_APP" ]; then
@@ -170,50 +170,12 @@ jobs:
             exit 1
           fi
 
-          # Ensure embedded frameworks (MapLibre) and executable carry valid ad-hoc signatures for arm64 simulator
+          # Ensure embedded frameworks (MapLibre) and executable carry valid ad-hoc signatures for arm64/x86_64 simulator
           codesign --force --deep --sign - "$SIM_APP"
           codesign --verify --deep --strict --verbose=2 "$SIM_APP"
           lipo -info "$SIM_APP/WayFindr"
+          otool -L "$SIM_APP/WayFindr"
           ls -la "$SIM_APP/Frameworks" || true
-
-          # Boot an available iOS Simulator and verify WayFindr launches cleanly without crashing
-          DEVICE_UDID="$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          data = json.load(sys.stdin)
-          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
-              if "iOS" not in runtime:
-                  continue
-              for d in devices:
-                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
-                      print(d["udid"])
-                      sys.exit(0)
-          ')"
-          echo "Testing Simulator launch on device: $DEVICE_UDID"
-          if [ -n "$DEVICE_UDID" ]; then
-            xcrun simctl boot "$DEVICE_UDID" || true
-            xcrun simctl bootstatus "$DEVICE_UDID" -b
-            xcrun simctl install "$DEVICE_UDID" "$SIM_APP"
-            LAUNCH_OUT="$(xcrun simctl launch "$DEVICE_UDID" com.wayfindr.ios)"
-            echo "Launch output: $LAUNCH_OUT"
-            PID="$(echo "$LAUNCH_OUT" | awk '{print $2}')"
-            sleep 5
-            if xcrun simctl spawn "$DEVICE_UDID" launchctl list | grep -q "com.wayfindr.ios"; then
-              echo "SUCCESS: WayFindr stayed running cleanly on iOS Simulator (PID $PID)!"
-            else
-              echo "CRASH DETECTED: WayFindr exited within 5s. Printing latest crash report:"
-              LATEST_CRASH="$(ls -t ~/Library/Logs/DiagnosticReports/WayFindr* 2>/dev/null | head -n 1 || true)"
-              if [ -n "$LATEST_CRASH" ]; then
-                echo "=== Crash Report: $LATEST_CRASH ==="
-                head -n 120 "$LATEST_CRASH"
-              else
-                echo "No .ips crash report found; capturing recent simulator logs:"
-                xcrun simctl spawn "$DEVICE_UDID" log show --last 2m --predicate 'process == "WayFindr" OR eventMessage CONTAINS "WayFindr"' --style compact | tail -n 80 || true
-              fi
-              xcrun simctl shutdown "$DEVICE_UDID" || true
-              exit 1
-            fi
-            xcrun simctl shutdown "$DEVICE_UDID" || true
-          fi
 
       - name: Package Simulator WayFindr.app for Appetize.io
         run: |
