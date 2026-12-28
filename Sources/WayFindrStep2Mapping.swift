@@ -642,8 +642,10 @@ public final class MapLibreOSMAdapter: NSObject, MapEngineAdapterProtocol {
         } else {
             view = MLNMapView(frame: .zero, styleURL: styleURL)
         }
-        view.showsUserLocation = true
-        view.userTrackingMode = .followWithCourse
+        if Bundle.main.object(forInfoDictionaryKey: "NSLocationWhenInUseUsageDescription") != nil {
+            view.showsUserLocation = true
+            view.userTrackingMode = .followWithCourse
+        }
         view.delegate = self
         self.mapView = view
         return view

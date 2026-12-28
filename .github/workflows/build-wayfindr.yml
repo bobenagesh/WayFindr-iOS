@@ -98,7 +98,10 @@ jobs:
           xcodegen --version
 
       - name: Generate WayFindr.xcodeproj
-        run: xcodegen generate --spec project.yml
+        run: |
+          xcodegen generate --spec project.yml
+          grep -q "NSLocationWhenInUseUsageDescription" Resources/Info.plist
+          echo "Verified Resources/Info.plist preserved intact after xcodegen."
 
       - name: Build WayFindr.app (Release, Unsigned iOS arm64)
         env:
