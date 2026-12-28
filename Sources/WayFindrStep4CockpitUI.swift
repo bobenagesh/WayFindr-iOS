@@ -3,16 +3,17 @@
 //  WayFindr (Native iOS Replica)
 //
 //  Step 4: Landscape-First Cockpit HUD, GPX Importer & SwiftData Garage
-//  - Dual viewport modes: Royal Enfield Himalayan 450 526x300 Round TFT Cockpit
-//    & full-screen iPhone Liquid Glass navigation dashboard
-//  - iOS 26/27 Liquid Glass (.wayFindrLiquidGlass / WayFindrGlassContainer) with
-//    iOS 18+ .ultraThinMaterial fallback and thermal shader dimming
-//  - Sherpa 450 Tachometer (amber 4,700-5,700 RPM buzz band, 8,000+ RPM redline)
-//  - Live Bosch TPMS PSI/kPa cards, OBD-II telemetry strip, & motion-locked setup sheets
+//  Enhanced with ui-ux-pro-max-skill design intelligence:
+//  - Token-driven OLED Cockpit / High-Contrast Daylight theme (WayFindrDesignTokens)
+//  - 4/8pt spacing rhythm, measured map-overlay scrims (>= 4.5:1 legibility), safe-area compliance
+//  - Precision radial + segmented Sherpa 450 Tachometer (4,700-5,700 amber buzz band, 8,000+ redline)
+//  - Glove-safe >= 48pt tactile buttons (WayFindrGloveButtonStyle, zero layout-shift press states)
+//  - Equatable high-frequency telemetry views, @Environment(\.accessibilityReduceMotion),
+//    non-color-only alerts, inline form validation, and complete VoiceOver accessibility
 //  - GPX Route Importer (.gpx -> RouteOverlayModel with downsampling & hazard parsing)
 //  - SwiftData MotorcycleProfile & RideExpenseEntry garage persistence
 //
-//  Swift 6 Strict Concurrency | iOS 18.0+ / iOS 26-27 Ready
+//  Swift 6 Strict Concurrency | iOS 18.0+ / iOS 26-27 Liquid Glass Ready
 //
 
 import CoreLocation
@@ -20,6 +21,88 @@ import Foundation
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+
+// MARK: - 0. UI/UX Pro Max Semantic Design Tokens & Tactile Button Style
+
+public enum WayFindrDesignTokens {
+    public enum Spacing {
+        public static let xxs: CGFloat = 4
+        public static let xs: CGFloat = 8
+        public static let sm: CGFloat = 12
+        public static let md: CGFloat = 16
+        public static let lg: CGFloat = 24
+        public static let gloveTargetMin: CGFloat = 48
+    }
+
+    public enum Radius {
+        public static let chip: CGFloat = 10
+        public static let compactCard: CGFloat = 16
+        public static let card: CGFloat = 20
+        public static let roundTFT: CGFloat = 150
+    }
+
+    public enum Colors {
+        /// High-contrast cyan accent calibrated for dark OLED & bright daylight cockpit legibility.
+        public static let telemetryAccent = Color(red: 0.16, green: 0.84, blue: 0.98)
+        /// Amber warning token for Sherpa 450 4,700-5,700 RPM vibration band & warm engine alerts.
+        public static let warningAmber = Color(red: 1.0, green: 0.68, blue: 0.12)
+        /// High-visibility crimson for 8,000+ RPM redline, low-PSI puncture alerts, & overheat.
+        public static let dangerCrimson = Color(red: 1.0, green: 0.24, blue: 0.28)
+        /// Emerald status token for nominal battery charging, connected OBD, & optimal service state.
+        public static let nominalGreen = Color(red: 0.20, green: 0.85, blue: 0.48)
+        /// Deep cockpit backdrop behind the 526x300 Himalayan 450 Round TFT bezel.
+        public static let cockpitBackdrop = Color(red: 0.04, green: 0.05, blue: 0.07)
+        /// Measured dark scrim over bright map tiles to preserve >= 4.5:1 foreground contrast.
+        public static let mapOverlayScrim = Color.black.opacity(0.58)
+        /// Subtle rim stroke ensuring card separation over both light and dark map surfaces.
+        public static let surfaceHairline = Color.white.opacity(0.20)
+        /// Secondary readable label color on dark glass surfaces.
+        public static let subtleText = Color.white.opacity(0.76)
+    }
+
+    public enum Motion {
+        public static let gaugeUpdate: Animation = .easeOut(duration: 0.14)
+        public static let uiTransition: Animation = .spring(response: 0.28, dampingFraction: 0.84)
+        public static let pressFeedback: Animation = .easeOut(duration: 0.10)
+    }
+}
+
+/// Tactile, glove-friendly button style with pressed feedback that never shifts layout bounds.
+public struct WayFindrGloveButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    private let reduceShaders: Bool
+    private let accentColor: Color?
+
+    public init(reduceShaders: Bool = false, accentColor: Color? = nil) {
+        self.reduceShaders = reduceShaders
+        self.accentColor = accentColor
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isEnabled ? (accentColor ?? .white) : Color.white.opacity(0.45))
+            .frame(minWidth: WayFindrDesignTokens.Spacing.gloveTargetMin, minHeight: WayFindrDesignTokens.Spacing.gloveTargetMin)
+            .wayFindrLiquidGlass(
+                in: Capsule(),
+                interactive: true,
+                reduceShaders: reduceShaders
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        configuration.isPressed
+                            ? (accentColor ?? WayFindrDesignTokens.Colors.telemetryAccent).opacity(0.9)
+                            : WayFindrDesignTokens.Colors.surfaceHairline,
+                        lineWidth: configuration.isPressed ? 1.5 : 1
+                    )
+            )
+            .opacity(configuration.isPressed ? 0.82 : (isEnabled ? 1.0 : 0.65))
+            .scaleEffect((configuration.isPressed && !reduceMotion) ? 0.96 : 1.0)
+            .animation(reduceMotion ? nil : WayFindrDesignTokens.Motion.pressFeedback, value: configuration.isPressed)
+    }
+}
 
 // MARK: - 1. GPX Route Importer & UTType Support
 
@@ -357,14 +440,16 @@ public enum Sherpa450TachometerSpec {
     public static let redlineStartRPM: Double = 8000.0
 }
 
-// MARK: - 4. Sherpa 450 High-Contrast Tachometer View
+// MARK: - 4. Precision Radial + Segmented Sherpa 450 Tachometer View
 
-public struct Sherpa450TachometerView: View {
+public struct Sherpa450TachometerView: View, Equatable {
     public let rpm: Double
     public let speedKmh: Double
     public let gear: Int?
     public let compact: Bool
     public let reduceShaders: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let segmentCount: Int = 18
 
@@ -382,6 +467,18 @@ public struct Sherpa450TachometerView: View {
         self.reduceShaders = reduceShaders
     }
 
+    nonisolated public static func == (lhs: Self, rhs: Self) -> Bool {
+        Int(lhs.rpm.rounded()) == Int(rhs.rpm.rounded())
+            && Int(lhs.speedKmh.rounded()) == Int(rhs.speedKmh.rounded())
+            && lhs.gear == rhs.gear
+            && lhs.compact == rhs.compact
+            && lhs.reduceShaders == rhs.reduceShaders
+    }
+
+    private var normalizedRPM: Double {
+        min(max(rpm / Sherpa450TachometerSpec.maxRPM, 0.0), 1.0)
+    }
+
     private var isInVibrationBand: Bool {
         Sherpa450TachometerSpec.vibrationBandRPM.contains(rpm)
     }
@@ -396,91 +493,183 @@ public struct Sherpa450TachometerView: View {
     }
 
     private var activeTint: Color {
-        if isRedlining { return .red }
-        if isInVibrationBand { return .orange }
-        return .cyan
+        if isRedlining { return WayFindrDesignTokens.Colors.dangerCrimson }
+        if isInVibrationBand { return WayFindrDesignTokens.Colors.warningAmber }
+        return WayFindrDesignTokens.Colors.telemetryAccent
+    }
+
+    private var bandAccessibilityDescription: String {
+        if isRedlining { return "Redline shift warning" }
+        if isInVibrationBand { return "Vibration band" }
+        return "Normal range"
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("\(Int(speedKmh.rounded()))")
-                        .font(.system(size: compact ? 30 : 42, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                    Text("km/h")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: compact ? WayFindrDesignTokens.Spacing.xxs + 2 : WayFindrDesignTokens.Spacing.xs + 2) {
+            HStack(alignment: .center, spacing: WayFindrDesignTokens.Spacing.xs) {
+                // Precision 240-degree sweep arc framing the digital speedometer
+                ZStack {
+                    // Base dial track
+                    Circle()
+                        .trim(from: 0.0, to: 0.66)
+                        .stroke(
+                            Color.white.opacity(0.14),
+                            style: StrokeStyle(lineWidth: compact ? 5 : 7, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(150))
+
+                    // Highlighted 4,700-5,700 RPM vibration band cue on the dial
+                    Circle()
+                        .trim(
+                            from: (4700.0 / Sherpa450TachometerSpec.maxRPM) * 0.66,
+                            to: (5700.0 / Sherpa450TachometerSpec.maxRPM) * 0.66
+                        )
+                        .stroke(
+                            WayFindrDesignTokens.Colors.warningAmber.opacity(0.45),
+                            style: StrokeStyle(lineWidth: compact ? 5 : 7, lineCap: .butt)
+                        )
+                        .rotationEffect(.degrees(150))
+
+                    // Highlighted 8,000-9,000 RPM redline cue on the dial
+                    Circle()
+                        .trim(
+                            from: (8000.0 / Sherpa450TachometerSpec.maxRPM) * 0.66,
+                            to: 0.66
+                        )
+                        .stroke(
+                            WayFindrDesignTokens.Colors.dangerCrimson.opacity(0.55),
+                            style: StrokeStyle(lineWidth: compact ? 5 : 7, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(150))
+
+                    // Live RPM sweep
+                    Circle()
+                        .trim(from: 0.0, to: normalizedRPM * 0.66)
+                        .stroke(
+                            activeTint,
+                            style: StrokeStyle(lineWidth: compact ? 5 : 7, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(150))
+                        .animation(
+                            (reduceMotion || reduceShaders) ? nil : WayFindrDesignTokens.Motion.gaugeUpdate,
+                            value: normalizedRPM
+                        )
+
+                    VStack(spacing: 0) {
+                        Text("\(Int(speedKmh.rounded()))")
+                            .font(.system(size: compact ? 24 : 34, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                        Text("km/h")
+                            .font(.system(size: compact ? 9 : 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(WayFindrDesignTokens.Colors.subtleText)
+                    }
+                    .offset(y: compact ? 2 : 3)
                 }
+                .frame(width: compact ? 74 : 102, height: compact ? 70 : 96)
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
-                VStack(alignment: .trailing, spacing: 2) {
+                VStack(alignment: .trailing, spacing: WayFindrDesignTokens.Spacing.xxs) {
                     Text(gearText)
                         .font(.system(size: compact ? 18 : 22, weight: .heavy, design: .rounded))
-                        .foregroundStyle(gear == 0 ? .green : activeTint)
-                        .frame(width: compact ? 28 : 34, height: compact ? 28 : 34)
-                        .background(activeTint.opacity(0.16), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .foregroundStyle(gear == 0 ? WayFindrDesignTokens.Colors.nominalGreen : activeTint)
+                        .frame(width: compact ? 30 : 38, height: compact ? 30 : 38)
+                        .background(
+                            (gear == 0 ? WayFindrDesignTokens.Colors.nominalGreen : activeTint).opacity(0.18),
+                            in: RoundedRectangle(cornerRadius: WayFindrDesignTokens.Radius.chip, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: WayFindrDesignTokens.Radius.chip, style: .continuous)
+                                .strokeBorder(
+                                    (gear == 0 ? WayFindrDesignTokens.Colors.nominalGreen : activeTint).opacity(0.55),
+                                    lineWidth: 1
+                                )
+                        )
 
-                    Text("\(Int(rpm.rounded())) RPM")
-                        .font(.caption2.weight(.bold))
+                    Text("\(Int(rpm.rounded()))")
+                        .font(.system(size: compact ? 13 : 16, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(activeTint)
+
+                    Text("RPM")
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .foregroundStyle(WayFindrDesignTokens.Colors.subtleText)
                 }
             }
 
-            // Segmented Sherpa 450 RPM bar with explicit 4,700-5,700 amber band & 8,000+ redline
+            // Segmented Sherpa 450 bar (redundant linear readout for rapid peripheral glance)
             HStack(spacing: 3) {
                 ForEach(0..<segmentCount, id: \.self) { index in
                     let segRPM = (Double(index + 1) / Double(segmentCount)) * Sherpa450TachometerSpec.maxRPM
                     let isLit = rpm >= (Double(index) / Double(segmentCount)) * Sherpa450TachometerSpec.maxRPM && rpm > 200
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(segmentColor(for: segRPM, isLit: isLit))
-                        .frame(height: compact ? 8 : 11)
+                        .frame(height: compact ? 6 : 8)
                 }
             }
+            .accessibilityHidden(true)
 
-            HStack(spacing: 6) {
+            // Non-color-only zone status strip
+            HStack(spacing: WayFindrDesignTokens.Spacing.xxs + 2) {
                 if isRedlining {
-                    Label("SHIFT 8K+", systemImage: "exclamationmark.triangle.fill")
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(WayFindrDesignTokens.Colors.dangerCrimson)
+                        .accessibilityHidden(true)
+                    Text("SHIFT 8K+")
                         .font(.caption2.weight(.heavy))
-                        .foregroundStyle(.red)
+                        .foregroundStyle(WayFindrDesignTokens.Colors.dangerCrimson)
                 } else if isInVibrationBand {
-                    Label("4.7–5.7K Buzz Band", systemImage: "waveform.path.ecg")
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.caption2)
+                        .foregroundStyle(WayFindrDesignTokens.Colors.warningAmber)
+                        .accessibilityHidden(true)
+                    Text("4.7–5.7K BUZZ")
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(WayFindrDesignTokens.Colors.warningAmber)
                 } else {
-                    Text("Sherpa 450")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
+                    Text("SHERPA 450")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(WayFindrDesignTokens.Colors.subtleText)
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 Text("9K")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.red.opacity(0.85))
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .foregroundStyle(WayFindrDesignTokens.Colors.dangerCrimson.opacity(0.85))
             }
         }
-        .padding(compact ? 10 : 14)
+        .padding(compact ? WayFindrDesignTokens.Spacing.xs + 2 : WayFindrDesignTokens.Spacing.sm + 2)
+        .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: compact ? WayFindrDesignTokens.Radius.compactCard : WayFindrDesignTokens.Radius.card, style: .continuous))
         .wayFindrLiquidGlass(
-            in: RoundedRectangle(cornerRadius: compact ? 16 : 20, style: .continuous),
+            in: RoundedRectangle(cornerRadius: compact ? WayFindrDesignTokens.Radius.compactCard : WayFindrDesignTokens.Radius.card, style: .continuous),
             interactive: false,
             reduceShaders: reduceShaders
         )
         .overlay(
-            RoundedRectangle(cornerRadius: compact ? 16 : 20, style: .continuous)
-                .strokeBorder(isRedlining ? Color.red.opacity(0.85) : Color.clear, lineWidth: 2)
+            RoundedRectangle(cornerRadius: compact ? WayFindrDesignTokens.Radius.compactCard : WayFindrDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(
+                    isRedlining
+                        ? WayFindrDesignTokens.Colors.dangerCrimson.opacity(0.95)
+                        : WayFindrDesignTokens.Colors.surfaceHairline,
+                    lineWidth: isRedlining ? 2 : 1
+                )
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Speed and Tachometer")
+        .accessibilityValue(
+            "\(Int(speedKmh.rounded())) kilometers per hour, gear \(gearText), \(Int(rpm.rounded())) RPM, \(bandAccessibilityDescription)"
         )
     }
 
     private func segmentColor(for segmentRPM: Double, isLit: Bool) -> Color {
         let base: Color
         if segmentRPM >= Sherpa450TachometerSpec.redlineStartRPM {
-            base = .red
+            base = WayFindrDesignTokens.Colors.dangerCrimson
         } else if Sherpa450TachometerSpec.vibrationBandRPM.contains(segmentRPM) {
-            base = .orange
+            base = WayFindrDesignTokens.Colors.warningAmber
         } else {
-            base = .cyan
+            base = WayFindrDesignTokens.Colors.telemetryAccent
         }
         return isLit ? base : base.opacity(0.18)
     }
@@ -488,7 +677,7 @@ public struct Sherpa450TachometerView: View {
 
 // MARK: - 5. Live Bosch TPMS PSI / kPa Cards
 
-public struct TPMSPressureCardsView: View {
+public struct TPMSPressureCardsView: View, Equatable {
     public let frontReading: TPMSSensorReading?
     public let rearReading: TPMSSensorReading?
     public let isFrontStale: Bool
@@ -512,8 +701,17 @@ public struct TPMSPressureCardsView: View {
         self.reduceShaders = reduceShaders
     }
 
+    nonisolated public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.frontReading == rhs.frontReading
+            && lhs.rearReading == rhs.rearReading
+            && lhs.isFrontStale == rhs.isFrontStale
+            && lhs.isRearStale == rhs.isRearStale
+            && lhs.compact == rhs.compact
+            && lhs.reduceShaders == rhs.reduceShaders
+    }
+
     public var body: some View {
-        HStack(spacing: compact ? 6 : 10) {
+        HStack(spacing: compact ? WayFindrDesignTokens.Spacing.xxs + 2 : WayFindrDesignTokens.Spacing.xs + 2) {
             tireCard(position: .front, reading: frontReading, isStale: isFrontStale)
             tireCard(position: .rear, reading: rearReading, isStale: isRearStale)
         }
@@ -527,25 +725,37 @@ public struct TPMSPressureCardsView: View {
     ) -> some View {
         let isAlert = reading?.isPressureAlertActive == true
         let isLowBattery = reading?.batteryLow == true
+        let shape = RoundedRectangle(
+            cornerRadius: compact ? WayFindrDesignTokens.Radius.compactCard : WayFindrDesignTokens.Radius.card,
+            style: .continuous
+        )
 
-        VStack(alignment: .leading, spacing: compact ? 2 : 4) {
+        VStack(alignment: .leading, spacing: compact ? 2 : WayFindrDesignTokens.Spacing.xxs) {
             HStack(spacing: 4) {
                 Text(position.label.uppercased())
                     .font(.caption2.weight(.heavy))
-                    .foregroundStyle(isAlert ? .red : .secondary)
+                    .foregroundStyle(isAlert ? WayFindrDesignTokens.Colors.dangerCrimson : WayFindrDesignTokens.Colors.subtleText)
                 Spacer(minLength: 2)
                 if isAlert {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption2)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(WayFindrDesignTokens.Colors.dangerCrimson)
+                        .accessibilityHidden(true)
                 } else if isLowBattery {
                     Image(systemName: "battery.25")
                         .font(.caption2)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(WayFindrDesignTokens.Colors.warningAmber)
+                        .accessibilityHidden(true)
                 } else if isStale && reading != nil {
                     Image(systemName: "clock.badge.exclamationmark")
                         .font(.caption2)
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(WayFindrDesignTokens.Colors.warningAmber)
+                        .accessibilityHidden(true)
+                } else if reading != nil {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(WayFindrDesignTokens.Colors.nominalGreen)
+                        .accessibilityHidden(true)
                 }
             }
 
@@ -554,49 +764,75 @@ public struct TPMSPressureCardsView: View {
                     Text(String(format: "%.1f", reading.pressurePSI))
                         .font(.system(size: compact ? 18 : 24, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(isAlert ? .red : .primary)
+                        .foregroundStyle(isAlert ? WayFindrDesignTokens.Colors.dangerCrimson : .white)
                     Text("PSI")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(WayFindrDesignTokens.Colors.subtleText)
                 }
 
-                HStack(spacing: 6) {
-                    Text("\(Int(reading.temperatureCelsius.rounded()))°C")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    if !compact {
-                        Text("• \(Int(reading.pressureKPa.rounded())) kPa")
+                HStack(spacing: 4) {
+                    if isAlert {
+                        Text("LOW PSI")
+                            .font(.system(size: 9, weight: .heavy, design: .rounded))
+                            .foregroundStyle(WayFindrDesignTokens.Colors.dangerCrimson)
+                    } else {
+                        Text("\(Int(reading.temperatureCelsius.rounded()))°C")
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(WayFindrDesignTokens.Colors.subtleText)
+                        if !compact {
+                            Text("• \(Int(reading.pressureKPa.rounded())) kPa")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(WayFindrDesignTokens.Colors.subtleText)
+                        }
                     }
                 }
             } else {
                 Text("--.-")
                     .font(.system(size: compact ? 18 : 24, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WayFindrDesignTokens.Colors.subtleText)
                 Text("Unpaired")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WayFindrDesignTokens.Colors.subtleText)
             }
         }
-        .padding(compact ? 8 : 12)
-        .frame(minWidth: compact ? 76 : 112, alignment: .leading)
+        .padding(compact ? WayFindrDesignTokens.Spacing.xs : WayFindrDesignTokens.Spacing.sm)
+        .frame(minWidth: compact ? 78 : 118, alignment: .leading)
+        .background(Color.black.opacity(0.32), in: shape)
         .wayFindrLiquidGlass(
-            in: RoundedRectangle(cornerRadius: compact ? 14 : 18, style: .continuous),
+            in: shape,
             interactive: false,
             reduceShaders: reduceShaders
         )
         .overlay(
-            RoundedRectangle(cornerRadius: compact ? 14 : 18, style: .continuous)
-                .strokeBorder(isAlert ? Color.red.opacity(0.9) : Color.clear, lineWidth: 2)
+            shape.strokeBorder(
+                isAlert
+                    ? WayFindrDesignTokens.Colors.dangerCrimson.opacity(0.95)
+                    : WayFindrDesignTokens.Colors.surfaceHairline,
+                lineWidth: isAlert ? 2 : 1
+            )
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(position.label) Tire Pressure")
+        .accessibilityValue(
+            reading.map {
+                let alertText = $0.isPressureAlertActive ? ", pressure alert active" : ", normal"
+                let staleText = isStale ? ", reading stale" : ""
+                return String(
+                    format: "%.1f PSI, %d degrees Celsius%@%@",
+                    $0.pressurePSI,
+                    Int($0.temperatureCelsius.rounded()),
+                    alertText,
+                    staleText
+                )
+            } ?? "Unpaired"
         )
     }
 }
 
 // MARK: - 6. OBD-II Telemetry Strip & Turn-By-Turn Banner
 
-public struct OBDTelemetryStripView: View {
+public struct OBDTelemetryStripView: View, Equatable {
     public let snapshot: OBDTelemetrySnapshot
     public let connectionState: OBDConnectionState
     public let isSimulator: Bool
@@ -617,22 +853,33 @@ public struct OBDTelemetryStripView: View {
         self.reduceShaders = reduceShaders
     }
 
+    nonisolated public static func == (lhs: Self, rhs: Self) -> Bool {
+        Int(lhs.snapshot.coolantTempCelsius.rounded()) == Int(rhs.snapshot.coolantTempCelsius.rounded())
+            && Int((lhs.snapshot.batteryVoltage * 10).rounded()) == Int((rhs.snapshot.batteryVoltage * 10).rounded())
+            && Int(lhs.snapshot.throttlePercent.rounded()) == Int(rhs.snapshot.throttlePercent.rounded())
+            && Int(lhs.snapshot.ambientAirTempCelsius.rounded()) == Int(rhs.snapshot.ambientAirTempCelsius.rounded())
+            && lhs.connectionState == rhs.connectionState
+            && lhs.isSimulator == rhs.isSimulator
+            && lhs.compact == rhs.compact
+            && lhs.reduceShaders == rhs.reduceShaders
+    }
+
     private var coolantColor: Color {
-        if snapshot.coolantTempCelsius >= 108.0 { return .red }
-        if snapshot.coolantTempCelsius >= 100.0 { return .orange }
-        return .primary
+        if snapshot.coolantTempCelsius >= 108.0 { return WayFindrDesignTokens.Colors.dangerCrimson }
+        if snapshot.coolantTempCelsius >= 100.0 { return WayFindrDesignTokens.Colors.warningAmber }
+        return .white
     }
 
     private var voltageColor: Color {
-        if snapshot.batteryVoltage < 12.2 { return .red }
-        if snapshot.batteryVoltage < 12.5 { return .orange }
-        return .green
+        if snapshot.batteryVoltage < 12.2 { return WayFindrDesignTokens.Colors.dangerCrimson }
+        if snapshot.batteryVoltage < 12.5 { return WayFindrDesignTokens.Colors.warningAmber }
+        return WayFindrDesignTokens.Colors.nominalGreen
     }
 
     public var body: some View {
-        HStack(spacing: compact ? 8 : 14) {
+        HStack(spacing: compact ? WayFindrDesignTokens.Spacing.xs : WayFindrDesignTokens.Spacing.sm + 2) {
             metricPill(
-                icon: "thermometer.medium",
+                icon: snapshot.coolantTempCelsius >= 108.0 ? "thermometer.high" : "thermometer.medium",
                 value: "\(Int(snapshot.coolantTempCelsius.rounded()))°C",
                 tint: coolantColor
             )
@@ -644,23 +891,35 @@ public struct OBDTelemetryStripView: View {
             metricPill(
                 icon: "dial.high.fill",
                 value: "\(Int(snapshot.throttlePercent.rounded()))%",
-                tint: .primary
+                tint: .white
             )
             if !compact {
                 metricPill(
                     icon: "sun.max.fill",
                     value: "\(Int(snapshot.ambientAirTempCelsius.rounded()))°C",
-                    tint: .secondary
+                    tint: WayFindrDesignTokens.Colors.subtleText
                 )
             }
             connectionBadge
         }
-        .padding(.horizontal, compact ? 10 : 14)
-        .padding(.vertical, compact ? 6 : 9)
+        .padding(.horizontal, compact ? WayFindrDesignTokens.Spacing.sm - 2 : WayFindrDesignTokens.Spacing.md)
+        .padding(.vertical, compact ? 6 : WayFindrDesignTokens.Spacing.xs)
+        .background(Color.black.opacity(0.32), in: Capsule())
         .wayFindrLiquidGlass(
             in: Capsule(),
             interactive: false,
             reduceShaders: reduceShaders
+        )
+        .overlay(Capsule().strokeBorder(WayFindrDesignTokens.Colors.surfaceHairline, lineWidth: 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Engine Telemetry")
+        .accessibilityValue(
+            String(
+                format: "Coolant %d degrees Celsius, battery %.1f volts, throttle %d percent",
+                Int(snapshot.coolantTempCelsius.rounded()),
+                snapshot.batteryVoltage,
+                Int(snapshot.throttlePercent.rounded())
+            )
         )
     }
 
@@ -670,6 +929,7 @@ public struct OBDTelemetryStripView: View {
             Image(systemName: icon)
                 .font(.caption2)
                 .foregroundStyle(tint)
+                .accessibilityHidden(true)
             Text(value)
                 .font((compact ? Font.caption2 : Font.caption).weight(.bold))
                 .monospacedDigit()
@@ -683,21 +943,21 @@ public struct OBDTelemetryStripView: View {
         let color: Color
         if isSimulator {
             label = "SIM"
-            color = .cyan
+            color = WayFindrDesignTokens.Colors.telemetryAccent
         } else {
             switch connectionState {
             case .streaming:
                 label = "OBD"
-                color = .green
+                color = WayFindrDesignTokens.Colors.nominalGreen
             case .connecting, .initializingAdapter:
                 label = "SYNC"
-                color = .orange
+                color = WayFindrDesignTokens.Colors.warningAmber
             case .failed:
                 label = "ERR"
-                color = .red
+                color = WayFindrDesignTokens.Colors.dangerCrimson
             case .disconnected:
                 label = "OFF"
-                color = .secondary
+                color = WayFindrDesignTokens.Colors.subtleText
             }
         }
         Text(label)
@@ -705,11 +965,11 @@ public struct OBDTelemetryStripView: View {
             .foregroundStyle(color)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(color.opacity(0.16), in: Capsule())
+            .background(color.opacity(0.18), in: Capsule())
     }
 }
 
-public struct TurnByTurnManeuverBanner: View {
+public struct TurnByTurnManeuverBanner: View, Equatable {
     public let maneuver: NavigationManeuver
     public let compact: Bool
     public let reduceShaders: Bool
@@ -722,6 +982,12 @@ public struct TurnByTurnManeuverBanner: View {
         self.maneuver = maneuver
         self.compact = compact
         self.reduceShaders = reduceShaders
+    }
+
+    nonisolated public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.maneuver == rhs.maneuver
+            && lhs.compact == rhs.compact
+            && lhs.reduceShaders == rhs.reduceShaders
     }
 
     private var formattedDistance: String {
@@ -737,21 +1003,23 @@ public struct TurnByTurnManeuverBanner: View {
     }
 
     public var body: some View {
-        HStack(spacing: compact ? 8 : 12) {
+        HStack(spacing: compact ? WayFindrDesignTokens.Spacing.xs : WayFindrDesignTokens.Spacing.sm) {
             Image(systemName: maneuver.symbolName)
-                .font(.system(size: compact ? 18 : 24, weight: .bold))
-                .foregroundStyle(.cyan)
+                .font(.system(size: compact ? 16 : 22, weight: .bold))
+                .foregroundStyle(WayFindrDesignTokens.Colors.telemetryAccent)
                 .frame(width: compact ? 28 : 36, height: compact ? 28 : 36)
-                .background(Color.cyan.opacity(0.16), in: Circle())
+                .background(WayFindrDesignTokens.Colors.telemetryAccent.opacity(0.18), in: Circle())
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(formattedDistance)
                     .font((compact ? Font.subheadline : Font.headline).weight(.heavy))
                     .monospacedDigit()
+                    .foregroundStyle(.white)
                 Text(maneuver.instruction)
-                    .font(compact ? .caption2 : .subheadline)
+                    .font(compact ? .caption2.weight(.medium) : .subheadline)
                     .lineLimit(1)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WayFindrDesignTokens.Colors.subtleText)
             }
 
             if maneuver.etaSeconds > 0 {
@@ -759,16 +1027,21 @@ public struct TurnByTurnManeuverBanner: View {
                 Text(formattedETA)
                     .font(.caption.weight(.bold))
                     .monospacedDigit()
-                    .foregroundStyle(.green)
+                    .foregroundStyle(WayFindrDesignTokens.Colors.nominalGreen)
             }
         }
-        .padding(.horizontal, compact ? 12 : 16)
-        .padding(.vertical, compact ? 7 : 10)
+        .padding(.horizontal, compact ? WayFindrDesignTokens.Spacing.sm : WayFindrDesignTokens.Spacing.md)
+        .padding(.vertical, compact ? 6 : WayFindrDesignTokens.Spacing.xs + 2)
+        .background(Color.black.opacity(0.36), in: Capsule())
         .wayFindrLiquidGlass(
             in: Capsule(),
             interactive: false,
             reduceShaders: reduceShaders
         )
+        .overlay(Capsule().strokeBorder(WayFindrDesignTokens.Colors.surfaceHairline, lineWidth: 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Next Turn")
+        .accessibilityValue("In \(formattedDistance), \(maneuver.instruction)")
     }
 }
 
@@ -781,8 +1054,10 @@ public struct WayFindrHardwareSetupSheet: View {
 
     @State private var wifiHost: String = "192.168.0.10"
     @State private var wifiPortText: String = "35000"
+    @State private var wifiValidationError: String?
     @State private var eLocInput: String = ""
     @State private var eLocValidationMessage: String?
+    @State private var isELocValid: Bool = false
 
     public init(
         hardwareCoordinator: WayFindrHardwareCoordinator,
@@ -805,7 +1080,7 @@ public struct WayFindrHardwareSetupSheet: View {
                             "Setup controls are locked while speed exceeds 5 km/h.",
                             systemImage: "lock.shield.fill"
                         )
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(WayFindrDesignTokens.Colors.warningAmber)
                         .font(.subheadline.weight(.semibold))
                     }
                 }
@@ -818,7 +1093,7 @@ public struct WayFindrHardwareSetupSheet: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: WayFindrDesignTokens.Spacing.sm) {
                         Button("Learn Front") {
                             hardwareCoordinator.beginTPMSLearnMode(for: .front)
                         }
@@ -845,7 +1120,7 @@ public struct WayFindrHardwareSetupSheet: View {
                             .foregroundStyle(.secondary)
 
                         if hardwareCoordinator.tpmsManager.learnInsights.isEmpty {
-                            HStack(spacing: 8) {
+                            HStack(spacing: WayFindrDesignTokens.Spacing.xs) {
                                 ProgressView()
                                 Text("Listening passively for 0xFF BLE TPMS broadcasts…")
                                     .font(.caption)
@@ -859,9 +1134,9 @@ public struct WayFindrHardwareSetupSheet: View {
                                             Text(SanitizedHardwareLogger.redactIdentifier(insight.reading.sensorHexID))
                                                 .font(.subheadline.monospaced().bold())
                                             if insight.isValveTapDetected {
-                                                Text("VALVE TAP")
+                                                Label("VALVE TAP", systemImage: "checkmark.seal.fill")
                                                     .font(.caption2.weight(.heavy))
-                                                    .foregroundStyle(.green)
+                                                    .foregroundStyle(WayFindrDesignTokens.Colors.nominalGreen)
                                             }
                                         }
                                         Text(
@@ -893,12 +1168,7 @@ public struct WayFindrHardwareSetupSheet: View {
                 Section("OBD-II Read-Only Streamer (CAN Firewall Active)") {
                     ForEach(OBDTransportKind.allCases) { kind in
                         Button {
-                            let port = UInt16(wifiPortText) ?? 35000
-                            hardwareCoordinator.startOBD(
-                                transport: kind,
-                                wifiHost: wifiHost,
-                                wifiPort: port
-                            )
+                            connectSelectedOBD(kind)
                         } label: {
                             HStack {
                                 Text(kind.rawValue)
@@ -906,7 +1176,8 @@ public struct WayFindrHardwareSetupSheet: View {
                                 Spacer()
                                 if hardwareCoordinator.activeTransportKind == kind && hardwareCoordinator.obdConnectionState != .disconnected {
                                     Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.green)
+                                        .foregroundStyle(WayFindrDesignTokens.Colors.nominalGreen)
+                                        .accessibilityLabel("Active")
                                 }
                             }
                         }
@@ -915,7 +1186,7 @@ public struct WayFindrHardwareSetupSheet: View {
 
                     if hardwareCoordinator.activeTransportKind == .wifiTCP {
                         HStack {
-                            TextField("Host IP", text: $wifiHost)
+                            TextField("Host IP (e.g. 192.168.0.10)", text: $wifiHost)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                             TextField("Port", text: $wifiPortText)
@@ -923,6 +1194,12 @@ public struct WayFindrHardwareSetupSheet: View {
                                 .frame(width: 72)
                         }
                         .disabled(isMotionLocked)
+
+                        if let wifiValidationError {
+                            Label(wifiValidationError, systemImage: "exclamationmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(WayFindrDesignTokens.Colors.dangerCrimson)
+                        }
                     }
 
                     if hardwareCoordinator.isSimulatorModeEnabled {
@@ -945,7 +1222,7 @@ public struct WayFindrHardwareSetupSheet: View {
                     if !hardwareCoordinator.storedDTCs.isEmpty {
                         ForEach(hardwareCoordinator.storedDTCs) { dtc in
                             Label(dtc.code, systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(WayFindrDesignTokens.Colors.warningAmber)
                         }
                     }
 
@@ -987,9 +1264,10 @@ public struct WayFindrHardwareSetupSheet: View {
                             Button("Validate") {
                                 if let mappls = mapCoordinator.adapter(for: .mappls) as? MapplsAdapter {
                                     let valid = mappls.isValidELoc(eLocInput)
+                                    isELocValid = valid
                                     eLocValidationMessage = valid
                                         ? "Valid Mappls eLoc pin ready for routing."
-                                        : "Enter a valid 6-character alphanumeric eLoc."
+                                        : "Enter a valid 6-character alphanumeric eLoc pin."
                                 }
                             }
                             .buttonStyle(.bordered)
@@ -997,9 +1275,12 @@ public struct WayFindrHardwareSetupSheet: View {
                         .disabled(isMotionLocked)
 
                         if let eLocValidationMessage {
-                            Text(eLocValidationMessage)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            Label(
+                                eLocValidationMessage,
+                                systemImage: isELocValid ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(isELocValid ? WayFindrDesignTokens.Colors.nominalGreen : WayFindrDesignTokens.Colors.dangerCrimson)
                         }
                     }
                 }
@@ -1010,6 +1291,24 @@ public struct WayFindrHardwareSetupSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+    }
+
+    private func connectSelectedOBD(_ kind: OBDTransportKind) {
+        wifiValidationError = nil
+        if kind == .wifiTCP {
+            let trimmedHost = wifiHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedHost.isEmpty else {
+                wifiValidationError = "Enter a valid Wi-Fi ELM327 IP address."
+                return
+            }
+            guard let port = UInt16(wifiPortText), port > 0 else {
+                wifiValidationError = "Port must be between 1 and 65535 (default 35000)."
+                return
+            }
+            hardwareCoordinator.startOBD(transport: .wifiTCP, wifiHost: trimmedHost, wifiPort: port)
+        } else {
+            hardwareCoordinator.startOBD(transport: kind)
         }
     }
 }
@@ -1032,6 +1331,7 @@ public struct WayFindrGarageSheet: View {
     @State private var odometerText: String = ""
     @State private var fuelLitersText: String = ""
     @State private var notesText: String = ""
+    @State private var formValidationError: String?
 
     public init(isMotionLocked: Bool) {
         self.isMotionLocked = isMotionLocked
@@ -1065,13 +1365,13 @@ public struct WayFindrGarageSheet: View {
                             "Garage editing is locked while riding (> 5 km/h).",
                             systemImage: "lock.fill"
                         )
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(WayFindrDesignTokens.Colors.warningAmber)
                     }
                 }
 
                 Section("Motorcycle Profile") {
                     if let bike = profiles.first {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: WayFindrDesignTokens.Spacing.xxs) {
                             Text(bike.bikeName)
                                 .font(.headline)
                             Text(
@@ -1084,14 +1384,15 @@ public struct WayFindrGarageSheet: View {
                             )
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            Text(
+                            Label(
                                 String(
                                     format: "Next Service in %.0f km",
                                     max(0, bike.kilometersUntilNextService)
-                                )
+                                ),
+                                systemImage: bike.kilometersUntilNextService <= 500 ? "wrench.and.screwdriver.fill" : "checkmark.circle.fill"
                             )
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(bike.kilometersUntilNextService <= 500 ? .orange : .green)
+                            .foregroundStyle(bike.kilometersUntilNextService <= 500 ? WayFindrDesignTokens.Colors.warningAmber : WayFindrDesignTokens.Colors.nominalGreen)
                         }
                     } else {
                         Button("Create Default Himalayan 450 Profile") {
@@ -1115,7 +1416,7 @@ public struct WayFindrGarageSheet: View {
                             Spacer()
                             Text(String(format: "%.1f km/L", kmpl))
                                 .font(.headline.monospacedDigit())
-                                .foregroundStyle(.green)
+                                .foregroundStyle(WayFindrDesignTokens.Colors.nominalGreen)
                         }
                     }
                 }
@@ -1136,11 +1437,17 @@ public struct WayFindrGarageSheet: View {
                     }
                     TextField("Notes", text: $notesText)
 
+                    if let formValidationError {
+                        Label(formValidationError, systemImage: "exclamationmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(WayFindrDesignTokens.Colors.dangerCrimson)
+                    }
+
                     Button("Save Entry") {
                         saveExpenseEntry()
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(isMotionLocked || Double(amountText) == nil)
+                    .disabled(isMotionLocked)
                 }
                 .disabled(isMotionLocked)
 
@@ -1152,7 +1459,8 @@ public struct WayFindrGarageSheet: View {
                         ForEach(expenses) { entry in
                             HStack {
                                 Image(systemName: entry.category.symbolName)
-                                    .foregroundStyle(.cyan)
+                                    .foregroundStyle(WayFindrDesignTokens.Colors.telemetryAccent)
+                                    .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(entry.category.rawValue)
                                         .font(.subheadline.weight(.semibold))
@@ -1181,7 +1489,21 @@ public struct WayFindrGarageSheet: View {
     }
 
     private func saveExpenseEntry() {
-        guard let amount = Double(amountText) else { return }
+        formValidationError = nil
+        guard let amount = Double(amountText), amount > 0 else {
+            formValidationError = "Enter a valid positive amount in INR."
+            return
+        }
+        if !odometerText.isEmpty, Double(odometerText) == nil {
+            formValidationError = "Odometer must be a numeric kilometer value."
+            return
+        }
+        if selectedCategory == .fuel && !fuelLitersText.isEmpty,
+           (Double(fuelLitersText) ?? -1) <= 0 {
+            formValidationError = "Fuel liters must be a positive number."
+            return
+        }
+
         let odometer = Double(odometerText) ?? profiles.first?.odometerKm ?? 0.0
         let liters = Double(fuelLitersText)
 
@@ -1218,6 +1540,8 @@ public struct WayFindrGarageSheet: View {
 public struct WayFindrCockpitRootView: View {
     @ObservedObject public var mapCoordinator: MapCoordinator
     @ObservedObject public var hardwareCoordinator: WayFindrHardwareCoordinator
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var layoutMode: WayFindrCockpitLayoutMode = .roundTFT526x300
     @State private var activeManeuver: NavigationManeuver
@@ -1290,20 +1614,41 @@ public struct WayFindrCockpitRootView: View {
     private var roundTFTStageView: some View {
         GeometryReader { proxy in
             let targetSize = WayFindrSafetyConstants.roundTFTViewportSize
-            let horizontalScale = (proxy.size.width - 24) / targetSize.width
-            let verticalScale = (proxy.size.height - 110) / targetSize.height
+            let horizontalScale = (proxy.size.width - WayFindrDesignTokens.Spacing.lg) / targetSize.width
+            let verticalScale = (proxy.size.height - 116) / targetSize.height
             let scale = min(1.0, max(0.5, min(horizontalScale, verticalScale)))
+            let tftShape = RoundedRectangle(cornerRadius: WayFindrDesignTokens.Radius.roundTFT, style: .continuous)
 
             ZStack {
-                Color.black.ignoresSafeArea()
+                WayFindrDesignTokens.Colors.cockpitBackdrop
+                    .ignoresSafeArea()
 
-                VStack(spacing: 14) {
+                VStack(spacing: WayFindrDesignTokens.Spacing.sm + 2) {
                     // 526x300 Round/Pill TFT Viewport Frame
                     ZStack {
                         WayFindrMapCanvas(coordinator: mapCoordinator)
-                            .clipShape(RoundedRectangle(cornerRadius: 150, style: .continuous))
+                            .clipShape(tftShape)
 
-                        VStack(spacing: 6) {
+                        // Measured edge contrast scrims for legibility over daytime maps
+                        VStack(spacing: 0) {
+                            LinearGradient(
+                                colors: [WayFindrDesignTokens.Colors.mapOverlayScrim, .clear],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: 64)
+                            Spacer()
+                            LinearGradient(
+                                colors: [.clear, WayFindrDesignTokens.Colors.mapOverlayScrim],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: 92)
+                        }
+                        .allowsHitTesting(false)
+                        .clipShape(tftShape)
+
+                        VStack(spacing: WayFindrDesignTokens.Spacing.xxs + 2) {
                             HStack {
                                 Spacer()
                                 TurnByTurnManeuverBanner(
@@ -1313,11 +1658,11 @@ public struct WayFindrCockpitRootView: View {
                                 )
                                 Spacer()
                             }
-                            .padding(.top, 10)
+                            .padding(.top, WayFindrDesignTokens.Spacing.xs + 2)
 
                             Spacer()
 
-                            HStack(alignment: .bottom, spacing: 10) {
+                            HStack(alignment: .bottom, spacing: WayFindrDesignTokens.Spacing.xs + 2) {
                                 Sherpa450TachometerView(
                                     rpm: hardwareCoordinator.obdSnapshot.engineRPM,
                                     speedKmh: hardwareCoordinator.effectiveSpeedKmh,
@@ -1325,7 +1670,7 @@ public struct WayFindrCockpitRootView: View {
                                     compact: true,
                                     reduceShaders: reduceGlassShaders
                                 )
-                                .frame(width: 170)
+                                .frame(width: 176)
 
                                 Spacer()
 
@@ -1338,7 +1683,7 @@ public struct WayFindrCockpitRootView: View {
                                     reduceShaders: reduceGlassShaders
                                 )
                             }
-                            .padding(.horizontal, 26)
+                            .padding(.horizontal, WayFindrDesignTokens.Spacing.lg + 2)
 
                             OBDTelemetryStripView(
                                 snapshot: hardwareCoordinator.obdSnapshot,
@@ -1347,35 +1692,33 @@ public struct WayFindrCockpitRootView: View {
                                 compact: true,
                                 reduceShaders: reduceGlassShaders
                             )
-                            .padding(.bottom, 10)
+                            .padding(.bottom, WayFindrDesignTokens.Spacing.xs + 2)
                         }
+                        .dynamicTypeSize(.small ... .large)
                     }
                     .frame(width: targetSize.width, height: targetSize.height)
-                    .clipShape(RoundedRectangle(cornerRadius: 150, style: .continuous))
+                    .clipShape(tftShape)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 150, style: .continuous)
+                        tftShape
                             .strokeBorder(
                                 hardwareCoordinator.tpmsManager.hasActiveTireAlert
-                                    ? Color.red
-                                    : Color.white.opacity(0.28),
+                                    ? WayFindrDesignTokens.Colors.dangerCrimson
+                                    : Color.white.opacity(0.32),
                                 lineWidth: 3
                             )
                     )
+                    .shadow(color: Color.black.opacity(0.65), radius: 18, y: 8)
                     .scaleEffect(scale)
                     .frame(width: targetSize.width * scale, height: targetSize.height * scale)
 
                     if let bannerMessage {
-                        Text(bannerMessage)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .wayFindrLiquidGlass(in: Capsule(), interactive: false, reduceShaders: reduceGlassShaders)
+                        statusToast(bannerMessage)
                     }
 
                     cockpitActionDeck
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, WayFindrDesignTokens.Spacing.md)
+                .padding(.vertical, WayFindrDesignTokens.Spacing.xs)
             }
         }
     }
@@ -1387,52 +1730,65 @@ public struct WayFindrCockpitRootView: View {
             WayFindrMapCanvas(coordinator: mapCoordinator)
                 .ignoresSafeArea()
 
-            VStack(spacing: 10) {
-                HStack(alignment: .top, spacing: 10) {
+            // Edge contrast scrims (non-interactive) keeping map gestures untouched
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [WayFindrDesignTokens.Colors.mapOverlayScrim, .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 112)
+                Spacer()
+                LinearGradient(
+                    colors: [.clear, WayFindrDesignTokens.Colors.mapOverlayScrim],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 170)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
+            VStack(spacing: WayFindrDesignTokens.Spacing.xs + 2) {
+                HStack(alignment: .top, spacing: WayFindrDesignTokens.Spacing.xs + 2) {
                     TurnByTurnManeuverBanner(
                         maneuver: activeManeuver,
                         compact: false,
                         reduceShaders: reduceGlassShaders
                     )
 
-                    Spacer(minLength: 8)
+                    Spacer(minLength: WayFindrDesignTokens.Spacing.xs)
 
-                    WayFindrGlassContainer(spacing: 8) {
-                        HStack(spacing: 8) {
+                    WayFindrGlassContainer(spacing: WayFindrDesignTokens.Spacing.xs) {
+                        HStack(spacing: WayFindrDesignTokens.Spacing.xs) {
                             if mapCoordinator.isOfflineFailoverActive {
-                                Label("OSM Offline", systemImage: "wifi.slash")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.orange)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .wayFindrLiquidGlass(in: Capsule(), interactive: false, reduceShaders: reduceGlassShaders)
+                                statusChip(
+                                    title: "OSM Offline",
+                                    systemImage: "wifi.slash",
+                                    tint: WayFindrDesignTokens.Colors.warningAmber
+                                )
                             }
 
                             if reduceGlassShaders {
-                                Label("Thermal", systemImage: "thermometer.sun.fill")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.red)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .wayFindrLiquidGlass(in: Capsule(), interactive: false, reduceShaders: true)
+                                statusChip(
+                                    title: "Thermal",
+                                    systemImage: "thermometer.sun.fill",
+                                    tint: WayFindrDesignTokens.Colors.dangerCrimson
+                                )
                             }
                         }
                     }
                 }
 
                 if let bannerMessage {
-                    Text(bannerMessage)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .wayFindrLiquidGlass(in: Capsule(), interactive: false, reduceShaders: reduceGlassShaders)
+                    statusToast(bannerMessage)
                 }
 
                 Spacer()
 
-                WayFindrGlassContainer(spacing: 12) {
-                    VStack(spacing: 10) {
-                        HStack(alignment: .bottom, spacing: 12) {
+                WayFindrGlassContainer(spacing: WayFindrDesignTokens.Spacing.sm) {
+                    VStack(spacing: WayFindrDesignTokens.Spacing.xs + 2) {
+                        HStack(alignment: .bottom, spacing: WayFindrDesignTokens.Spacing.sm) {
                             Sherpa450TachometerView(
                                 rpm: hardwareCoordinator.obdSnapshot.engineRPM,
                                 speedKmh: hardwareCoordinator.effectiveSpeedKmh,
@@ -1440,11 +1796,11 @@ public struct WayFindrCockpitRootView: View {
                                 compact: false,
                                 reduceShaders: reduceGlassShaders
                             )
-                            .frame(maxWidth: 260)
+                            .frame(maxWidth: 268)
 
                             Spacer()
 
-                            VStack(alignment: .trailing, spacing: 8) {
+                            VStack(alignment: .trailing, spacing: WayFindrDesignTokens.Spacing.xs) {
                                 TPMSPressureCardsView(
                                     frontReading: hardwareCoordinator.frontTPMS,
                                     rearReading: hardwareCoordinator.rearTPMS,
@@ -1468,25 +1824,84 @@ public struct WayFindrCockpitRootView: View {
                     }
                 }
             }
-            .padding(14)
+            .padding(.horizontal, WayFindrDesignTokens.Spacing.md)
+            .padding(.vertical, WayFindrDesignTokens.Spacing.sm)
         }
     }
 
-    // MARK: Glove-Safe Action Deck (>= 48pt hit targets)
+    // MARK: Status Chips, Dismissible Toast & Glove-Safe Action Deck
+
+    @ViewBuilder
+    private func statusChip(title: String, systemImage: String, tint: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(tint)
+        }
+        .padding(.horizontal, WayFindrDesignTokens.Spacing.sm)
+        .padding(.vertical, WayFindrDesignTokens.Spacing.xs)
+        .background(Color.black.opacity(0.36), in: Capsule())
+        .wayFindrLiquidGlass(in: Capsule(), interactive: false, reduceShaders: reduceGlassShaders)
+        .overlay(Capsule().strokeBorder(tint.opacity(0.65), lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func statusToast(_ message: String) -> some View {
+        HStack(spacing: WayFindrDesignTokens.Spacing.xs) {
+            Image(systemName: "info.circle.fill")
+                .font(.caption)
+                .foregroundStyle(WayFindrDesignTokens.Colors.telemetryAccent)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+            Button {
+                bannerMessage = nil
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(WayFindrDesignTokens.Colors.subtleText)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss notification")
+        }
+        .padding(.horizontal, WayFindrDesignTokens.Spacing.sm)
+        .padding(.vertical, WayFindrDesignTokens.Spacing.xs)
+        .background(Color.black.opacity(0.48), in: Capsule())
+        .wayFindrLiquidGlass(in: Capsule(), interactive: false, reduceShaders: reduceGlassShaders)
+        .overlay(Capsule().strokeBorder(WayFindrDesignTokens.Colors.surfaceHairline, lineWidth: 1))
+    }
 
     private var cockpitActionDeck: some View {
-        WayFindrGlassContainer(spacing: 8) {
+        WayFindrGlassContainer(spacing: WayFindrDesignTokens.Spacing.xs) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: WayFindrDesignTokens.Spacing.xs) {
                     gloveButton(
                         title: layoutMode == .roundTFT526x300 ? "Full Phone" : "526×300 TFT",
-                        systemImage: layoutMode == .roundTFT526x300 ? "iphone.landscape" : "gauge.with.dots.needle.67percent"
+                        systemImage: layoutMode == .roundTFT526x300 ? "iphone.landscape" : "gauge.with.dots.needle.67percent",
+                        accessibilityHint: "Switches between 526 by 300 round TFT framing and full-screen phone cockpit"
                     ) {
-                        layoutMode = (layoutMode == .roundTFT526x300) ? .fullScreenPhone : .roundTFT526x300
+                        if reduceMotion {
+                            layoutMode = (layoutMode == .roundTFT526x300) ? .fullScreenPhone : .roundTFT526x300
+                        } else {
+                            withAnimation(WayFindrDesignTokens.Motion.uiTransition) {
+                                layoutMode = (layoutMode == .roundTFT526x300) ? .fullScreenPhone : .roundTFT526x300
+                            }
+                        }
                     }
 
                     if !mapCoordinator.isFollowLocked {
-                        gloveButton(title: "Recenter", systemImage: "location.north.fill") {
+                        gloveButton(
+                            title: "Recenter",
+                            systemImage: "location.north.fill",
+                            accentColor: WayFindrDesignTokens.Colors.telemetryAccent,
+                            accessibilityHint: "Recenters map on rider location"
+                        ) {
                             mapCoordinator.recenterOnRider()
                         }
                     }
@@ -1494,7 +1909,8 @@ public struct WayFindrCockpitRootView: View {
                     if mapCoordinator.activeEngine == .mappls {
                         gloveButton(
                             title: mapCoordinator.mapplsProfile.displayName,
-                            systemImage: mapCoordinator.mapplsProfile == .biking ? "bicycle" : "car.fill"
+                            systemImage: mapCoordinator.mapplsProfile == .biking ? "bicycle" : "car.fill",
+                            accessibilityHint: "Toggles Mappls two-wheeler and four-wheeler routing"
                         ) {
                             mapCoordinator.toggleMapplsRoutingProfile()
                         }
@@ -1502,7 +1918,9 @@ public struct WayFindrCockpitRootView: View {
 
                     gloveButton(
                         title: hardwareCoordinator.isSimulatorModeEnabled ? "Stop Sim" : "Sherpa Sim",
-                        systemImage: hardwareCoordinator.isSimulatorModeEnabled ? "stop.circle.fill" : "play.circle.fill"
+                        systemImage: hardwareCoordinator.isSimulatorModeEnabled ? "stop.circle.fill" : "play.circle.fill",
+                        accentColor: hardwareCoordinator.isSimulatorModeEnabled ? WayFindrDesignTokens.Colors.warningAmber : WayFindrDesignTokens.Colors.nominalGreen,
+                        accessibilityHint: "Toggles offline Royal Enfield Sherpa 450 telemetry simulator"
                     ) {
                         if hardwareCoordinator.isSimulatorModeEnabled {
                             hardwareCoordinator.stopOBD()
@@ -1512,8 +1930,10 @@ public struct WayFindrCockpitRootView: View {
                     }
 
                     gloveButton(
-                        title: isMotionLocked ? "Locked" : "GPX",
-                        systemImage: isMotionLocked ? "lock.fill" : "point.topleft.down.curvedto.point.bottomright.up"
+                        title: isMotionLocked ? "GPX Locked" : "GPX",
+                        systemImage: isMotionLocked ? "lock.fill" : "point.topleft.down.curvedto.point.bottomright.up",
+                        accentColor: isMotionLocked ? WayFindrDesignTokens.Colors.warningAmber : nil,
+                        accessibilityHint: isMotionLocked ? "Locked while riding above 5 km/h" : "Imports a GPX route file"
                     ) {
                         guard !isMotionLocked else {
                             bannerMessage = "GPX import is locked above 5 km/h."
@@ -1523,8 +1943,10 @@ public struct WayFindrCockpitRootView: View {
                     }
 
                     gloveButton(
-                        title: isMotionLocked ? "Locked" : "Hardware",
-                        systemImage: isMotionLocked ? "lock.fill" : "antenna.radiowaves.left.and.right"
+                        title: isMotionLocked ? "Setup Locked" : "Hardware",
+                        systemImage: isMotionLocked ? "lock.fill" : "antenna.radiowaves.left.and.right",
+                        accentColor: isMotionLocked ? WayFindrDesignTokens.Colors.warningAmber : nil,
+                        accessibilityHint: isMotionLocked ? "Locked while riding above 5 km/h" : "Opens TPMS Learn Mode, OBD-II, and map settings"
                     ) {
                         guard !isMotionLocked else {
                             bannerMessage = "Hardware setup is locked above 5 km/h."
@@ -1534,8 +1956,10 @@ public struct WayFindrCockpitRootView: View {
                     }
 
                     gloveButton(
-                        title: isMotionLocked ? "Locked" : "Garage",
-                        systemImage: isMotionLocked ? "lock.fill" : "wrench.and.screwdriver.fill"
+                        title: isMotionLocked ? "Garage Locked" : "Garage",
+                        systemImage: isMotionLocked ? "lock.fill" : "wrench.and.screwdriver.fill",
+                        accentColor: isMotionLocked ? WayFindrDesignTokens.Colors.warningAmber : nil,
+                        accessibilityHint: isMotionLocked ? "Locked while riding above 5 km/h" : "Opens motorcycle profile and expense tracker"
                     ) {
                         guard !isMotionLocked else {
                             bannerMessage = "Garage editing is locked above 5 km/h."
@@ -1552,20 +1976,24 @@ public struct WayFindrCockpitRootView: View {
     private func gloveButton(
         title: String,
         systemImage: String,
+        accentColor: Color? = nil,
+        accessibilityHint: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.caption.weight(.bold))
-                .padding(.horizontal, 14)
-                .frame(minWidth: 48, minHeight: 48)
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.caption.weight(.bold))
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, WayFindrDesignTokens.Spacing.sm + 2)
         }
-        .buttonStyle(.plain)
-        .wayFindrLiquidGlass(
-            in: Capsule(),
-            interactive: true,
-            reduceShaders: reduceGlassShaders
-        )
+        .buttonStyle(WayFindrGloveButtonStyle(reduceShaders: reduceGlassShaders, accentColor: accentColor))
+        .accessibilityLabel(title)
+        .accessibilityHint(accessibilityHint)
     }
 
     private func handleGPXImportResult(_ result: Result<[URL], Error>) {
