@@ -937,35 +937,30 @@ public struct OBDTelemetryStripView: View, Equatable {
         }
     }
 
-    @ViewBuilder
-    private var connectionBadge: some View {
-        let label: String
-        let color: Color
+    private var connectionBadgeInfo: (label: String, color: Color) {
         if isSimulator {
-            label = "SIM"
-            color = WayFindrDesignTokens.Colors.telemetryAccent
-        } else {
-            switch connectionState {
-            case .streaming:
-                label = "OBD"
-                color = WayFindrDesignTokens.Colors.nominalGreen
-            case .connecting, .initializingAdapter:
-                label = "SYNC"
-                color = WayFindrDesignTokens.Colors.warningAmber
-            case .failed:
-                label = "ERR"
-                color = WayFindrDesignTokens.Colors.dangerCrimson
-            case .disconnected:
-                label = "OFF"
-                color = WayFindrDesignTokens.Colors.subtleText
-            }
+            return ("SIM", WayFindrDesignTokens.Colors.telemetryAccent)
         }
-        Text(label)
+        switch connectionState {
+        case .streaming:
+            return ("OBD", WayFindrDesignTokens.Colors.nominalGreen)
+        case .connecting, .initializingAdapter:
+            return ("SYNC", WayFindrDesignTokens.Colors.warningAmber)
+        case .failed:
+            return ("ERR", WayFindrDesignTokens.Colors.dangerCrimson)
+        case .disconnected:
+            return ("OFF", WayFindrDesignTokens.Colors.subtleText)
+        }
+    }
+
+    private var connectionBadge: some View {
+        let info = connectionBadgeInfo
+        return Text(info.label)
             .font(.caption2.weight(.heavy))
-            .foregroundStyle(color)
+            .foregroundStyle(info.color)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(color.opacity(0.18), in: Capsule())
+            .background(info.color.opacity(0.18), in: Capsule())
     }
 }
 
