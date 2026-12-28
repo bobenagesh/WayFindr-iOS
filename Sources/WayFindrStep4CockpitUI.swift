@@ -1539,12 +1539,21 @@ public struct WayFindrCockpitRootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @StateObject private var osmManager = WayFindrOSMManager()
+    @StateObject private var localizer = WayFindrLocalizer()
+    @StateObject private var infoRing = WayFindrInfoRingController()
+    @StateObject private var mediaCall = WayFindrMediaCallController()
+    @StateObject private var joystick = WayFindrJoystickController()
+    @StateObject private var voiceAssistant = WayFindrVoiceAssistantBridge()
+    @StateObject private var wallpaperStore = WayFindrWallpaperStore()
 
     @State private var layoutMode: WayFindrCockpitLayoutMode = .roundTFT526x300
     @State private var activeManeuver: NavigationManeuver
     @State private var isHardwareSheetPresented = false
     @State private var isGarageSheetPresented = false
     @State private var isOSMSheetPresented = false
+    @State private var isDashSettingsPresented = false
+    @State private var isHelpSheetPresented = false
+    @State private var isPocketLockActive = false
     @State private var isGPXImporterPresented = false
     @State private var bannerMessage: String?
 
@@ -1572,16 +1581,42 @@ public struct WayFindrCockpitRootView: View {
     }
 
     public var body: some View {
-        Group {
-            switch layoutMode {
-            case .roundTFT526x300:
-                roundTFTStageView
-            case .fullScreenPhone:
-                fullScreenCockpitView
+        ZStack {
+            Group {
+                switch layoutMode {
+                case .roundTFT526x300:
+                    roundTFTStageView
+                case .fullScreenPhone:
+                    fullScreenCockpitView
+                }
             }
+
+            if isPocketLockActive {
+                WayFindrPocketLockOverlay(
+                    localizer: localizer,
+                    speedKmh: hardwareCoordinator.effectiveSpeedKmh,
+                    hasTireAlert: hardwareCoordinator.tpmsManager.hasActiveTireAlert
+                ) {
+                    isPocketLockActive = false
+                }
+                .transition(.opacity)
+                .zIndex(100)
+            }
+        }
+        .focusable()
+        .onKeyPress { press in
+            joystick.handleKeyPress(press.key) ? .handled : .ignored
         }
         .onAppear {
             mapCoordinator.updateFraming(layoutMode.mapFraming)
+            joystick.onCommand = { command in
+                handleJoystickCommand(command)
+            }
+            infoRing.refreshEnvironment(
+                latitude: mapCoordinator.cameraState.latitude,
+                longitude: mapCoordinator.cameraState.longitude,
+                force: false
+            )
         }
         .onChange(of: layoutMode) { _, newMode in
             mapCoordinator.updateFraming(newMode.mapFraming)
@@ -1607,6 +1642,24 @@ public struct WayFindrCockpitRootView: View {
                 activeManeuver = maneuver
                 bannerMessage = osmManager.statusMessage ?? "OpenStreetMap route active."
             }
+        }
+        .sheet(isPresented: $isDashSettingsPresented) {
+            WayFindrDashCustomizationSheet(
+                localizer: localizer,
+                wallpaperStore: wallpaperStore,
+                joystick: joystick,
+                voiceAssistant: voiceAssistant,
+                mediaCall: mediaCall,
+                infoRing: infoRing,
+                mapCoordinate: RouteCoordinate(
+                    latitude: mapCoordinator.cameraState.latitude,
+                    longitude: mapCoordinator.cameraState.longitude
+                ),
+                isMotionLocked: isMotionLocked
+            )
+        }
+        .sheet(isPresented: $isHelpSheetPresented) {
+            WayFindrHelpSheet(localizer: localizer)
         }
         .fileImporter(
             isPresented: $isGPXImporterPresented,
@@ -1634,8 +1687,17 @@ public struct WayFindrCockpitRootView: View {
                 VStack(spacing: WayFindrDesignTokens.Spacing.sm + 2) {
                     // 526x300 Round/Pill TFT Viewport Frame
                     ZStack {
-                        WayFindrMapCanvas(coordinator: mapCoordinator)
+                        if wallpaperStore.mode == .mapOnly {
+                            WayFindrMapCanvas(coordinator: mapCoordinator)
+                                .clipShape(tftShape)
+                        } else {
+                            WayFindrDynamicWallpaperView(
+                                wallpaperStore: wallpaperStore,
+                                weatherCondition: infoRing.snapshot.weatherCondition,
+                                reduceShaders: reduceGlassShaders
+                            )
                             .clipShape(tftShape)
+                        }
 
                         // Measured edge contrast scrims for legibility over daytime maps
                         VStack(spacing: 0) {
@@ -1644,33 +1706,39 @@ public struct WayFindrCockpitRootView: View {
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
-                            .frame(height: 64)
+                            .frame(height: 68)
                             Spacer()
                             LinearGradient(
                                 colors: [.clear, WayFindrDesignTokens.Colors.mapOverlayScrim],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
-                            .frame(height: 92)
+                            .frame(height: 98)
                         }
                         .allowsHitTesting(false)
                         .clipShape(tftShape)
 
-                        VStack(spacing: WayFindrDesignTokens.Spacing.xxs + 2) {
-                            HStack {
-                                Spacer()
-                                TurnByTurnManeuverBanner(
-                                    maneuver: activeManeuver,
-                                    compact: true,
-                                    reduceShaders: reduceGlassShaders
-                                )
-                                Spacer()
-                            }
-                            .padding(.top, WayFindrDesignTokens.Spacing.xs + 2)
+                        VStack(spacing: WayFindrDesignTokens.Spacing.xxs) {
+                            WayFindrInfoRingView(
+                                snapshot: infoRing.snapshot,
+                                compact: true,
+                                reduceShaders: reduceGlassShaders
+                            )
+                            .padding(.horizontal, 48)
+                            .padding(.top, 8)
 
-                            Spacer()
+                            WayFindrDashNavigationCard(
+                                maneuver: activeManeuver,
+                                etaLabel: localizer.t(.arrival),
+                                timeLeftLabel: localizer.t(.timeLeft),
+                                compact: true,
+                                reduceShaders: reduceGlassShaders
+                            )
+                            .padding(.horizontal, 36)
 
-                            HStack(alignment: .bottom, spacing: WayFindrDesignTokens.Spacing.xs + 2) {
+                            Spacer(minLength: 2)
+
+                            HStack(alignment: .bottom, spacing: WayFindrDesignTokens.Spacing.xs) {
                                 Sherpa450TachometerView(
                                     rpm: hardwareCoordinator.obdSnapshot.engineRPM,
                                     speedKmh: hardwareCoordinator.effectiveSpeedKmh,
@@ -1678,20 +1746,29 @@ public struct WayFindrCockpitRootView: View {
                                     compact: true,
                                     reduceShaders: reduceGlassShaders
                                 )
-                                .frame(width: 176)
+                                .frame(width: 170)
 
-                                Spacer()
+                                Spacer(minLength: 4)
 
-                                TPMSPressureCardsView(
-                                    frontReading: hardwareCoordinator.frontTPMS,
-                                    rearReading: hardwareCoordinator.rearTPMS,
-                                    isFrontStale: hardwareCoordinator.tpmsManager.isFrontReadingStale,
-                                    isRearStale: hardwareCoordinator.tpmsManager.isRearReadingStale,
-                                    compact: true,
-                                    reduceShaders: reduceGlassShaders
-                                )
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    WayFindrDashMediaCallCard(
+                                        mediaCall: mediaCall,
+                                        localizer: localizer,
+                                        compact: true,
+                                        reduceShaders: reduceGlassShaders
+                                    )
+
+                                    TPMSPressureCardsView(
+                                        frontReading: hardwareCoordinator.frontTPMS,
+                                        rearReading: hardwareCoordinator.rearTPMS,
+                                        isFrontStale: hardwareCoordinator.tpmsManager.isFrontReadingStale,
+                                        isRearStale: hardwareCoordinator.tpmsManager.isRearReadingStale,
+                                        compact: true,
+                                        reduceShaders: reduceGlassShaders
+                                    )
+                                }
                             }
-                            .padding(.horizontal, WayFindrDesignTokens.Spacing.lg + 2)
+                            .padding(.horizontal, WayFindrDesignTokens.Spacing.lg)
 
                             OBDTelemetryStripView(
                                 snapshot: hardwareCoordinator.obdSnapshot,
@@ -1700,7 +1777,7 @@ public struct WayFindrCockpitRootView: View {
                                 compact: true,
                                 reduceShaders: reduceGlassShaders
                             )
-                            .padding(.bottom, WayFindrDesignTokens.Spacing.xs + 2)
+                            .padding(.bottom, 8)
                         }
                         .dynamicTypeSize(.small ... .large)
                     }
@@ -1735,8 +1812,17 @@ public struct WayFindrCockpitRootView: View {
 
     private var fullScreenCockpitView: some View {
         ZStack {
-            WayFindrMapCanvas(coordinator: mapCoordinator)
+            if wallpaperStore.mode == .mapOnly {
+                WayFindrMapCanvas(coordinator: mapCoordinator)
+                    .ignoresSafeArea()
+            } else {
+                WayFindrDynamicWallpaperView(
+                    wallpaperStore: wallpaperStore,
+                    weatherCondition: infoRing.snapshot.weatherCondition,
+                    reduceShaders: reduceGlassShaders
+                )
                 .ignoresSafeArea()
+            }
 
             // Edge contrast scrims (non-interactive) keeping map gestures untouched
             VStack(spacing: 0) {
@@ -1745,22 +1831,30 @@ public struct WayFindrCockpitRootView: View {
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 112)
+                .frame(height: 124)
                 Spacer()
                 LinearGradient(
                     colors: [.clear, WayFindrDesignTokens.Colors.mapOverlayScrim],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 170)
+                .frame(height: 184)
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
 
-            VStack(spacing: WayFindrDesignTokens.Spacing.xs + 2) {
+            VStack(spacing: WayFindrDesignTokens.Spacing.xs) {
+                WayFindrInfoRingView(
+                    snapshot: infoRing.snapshot,
+                    compact: false,
+                    reduceShaders: reduceGlassShaders
+                )
+
                 HStack(alignment: .top, spacing: WayFindrDesignTokens.Spacing.xs + 2) {
-                    TurnByTurnManeuverBanner(
+                    WayFindrDashNavigationCard(
                         maneuver: activeManeuver,
+                        etaLabel: localizer.t(.arrival),
+                        timeLeftLabel: localizer.t(.timeLeft),
                         compact: false,
                         reduceShaders: reduceGlassShaders
                     )
@@ -1784,6 +1878,20 @@ public struct WayFindrCockpitRootView: View {
                                     tint: WayFindrDesignTokens.Colors.dangerCrimson
                                 )
                             }
+
+                            Button {
+                                guard !isMotionLocked else {
+                                    bannerMessage = localizer.t(.lockedWhileRiding)
+                                    return
+                                }
+                                isHelpSheetPresented = true
+                            } label: {
+                                Image(systemName: "questionmark")
+                                    .font(.subheadline.weight(.heavy))
+                                    .frame(width: 48, height: 48)
+                            }
+                            .buttonStyle(WayFindrGloveButtonStyle(reduceShaders: reduceGlassShaders))
+                            .accessibilityLabel(localizer.t(.helpTitle))
                         }
                     }
                 }
@@ -1809,6 +1917,13 @@ public struct WayFindrCockpitRootView: View {
                             Spacer()
 
                             VStack(alignment: .trailing, spacing: WayFindrDesignTokens.Spacing.xs) {
+                                WayFindrDashMediaCallCard(
+                                    mediaCall: mediaCall,
+                                    localizer: localizer,
+                                    compact: false,
+                                    reduceShaders: reduceGlassShaders
+                                )
+
                                 TPMSPressureCardsView(
                                     frontReading: hardwareCoordinator.frontTPMS,
                                     rearReading: hardwareCoordinator.rearTPMS,
@@ -1977,6 +2092,49 @@ public struct WayFindrCockpitRootView: View {
                     }
 
                     gloveButton(
+                        title: localizer.t(.voiceAssistant),
+                        systemImage: "waveform.circle.fill",
+                        accentColor: WayFindrDesignTokens.Colors.telemetryAccent,
+                        accessibilityHint: "Triggers Siri or Google Gemini voice assistant"
+                    ) {
+                        voiceAssistant.triggerVoiceAssistant(currentSpeedKmh: hardwareCoordinator.effectiveSpeedKmh)
+                        bannerMessage = voiceAssistant.lastVoiceStatus
+                    }
+
+                    gloveButton(
+                        title: localizer.t(.pocketLock),
+                        systemImage: "lock.iphone",
+                        accessibilityHint: "Enables true-black OLED Pocket Lock mode"
+                    ) {
+                        isPocketLockActive = true
+                    }
+
+                    gloveButton(
+                        title: isMotionLocked ? "Dash Locked" : localizer.t(.dashSettings),
+                        systemImage: isMotionLocked ? "lock.fill" : "slider.horizontal.3",
+                        accentColor: isMotionLocked ? WayFindrDesignTokens.Colors.warningAmber : nil,
+                        accessibilityHint: "Opens wallpaper editor, handlebar joystick profiles, and 10-language selector"
+                    ) {
+                        guard !isMotionLocked else {
+                            bannerMessage = localizer.t(.lockedWhileRiding)
+                            return
+                        }
+                        isDashSettingsPresented = true
+                    }
+
+                    gloveButton(
+                        title: "?",
+                        systemImage: "questionmark.circle.fill",
+                        accessibilityHint: "Opens contextual help guide"
+                    ) {
+                        guard !isMotionLocked else {
+                            bannerMessage = localizer.t(.lockedWhileRiding)
+                            return
+                        }
+                        isHelpSheetPresented = true
+                    }
+
+                    gloveButton(
                         title: isMotionLocked ? "Garage Locked" : "Garage",
                         systemImage: isMotionLocked ? "lock.fill" : "wrench.and.screwdriver.fill",
                         accentColor: isMotionLocked ? WayFindrDesignTokens.Colors.warningAmber : nil,
@@ -2015,6 +2173,82 @@ public struct WayFindrCockpitRootView: View {
         .buttonStyle(WayFindrGloveButtonStyle(reduceShaders: reduceGlassShaders, accentColor: accentColor))
         .accessibilityLabel(title)
         .accessibilityHint(accessibilityHint)
+    }
+
+    private func handleJoystickCommand(_ command: JoystickCommand) {
+        if isPocketLockActive {
+            if command == .voiceAssistant {
+                voiceAssistant.triggerVoiceAssistant(currentSpeedKmh: hardwareCoordinator.effectiveSpeedKmh)
+            }
+            return
+        }
+
+        if mediaCall.callState.isCallVisible {
+            switch command {
+            case .confirm:
+                mediaCall.answerIncomingCall()
+                return
+            case .back:
+                mediaCall.hangUpCurrentCall()
+                return
+            default:
+                break
+            }
+        }
+
+        switch command {
+        case .voiceAssistant:
+            voiceAssistant.triggerVoiceAssistant(currentSpeedKmh: hardwareCoordinator.effectiveSpeedKmh)
+            bannerMessage = voiceAssistant.lastVoiceStatus
+        case .zoomIn:
+            var cam = mapCoordinator.cameraState
+            cam.canonicalZoom = min(20.0, cam.canonicalZoom + 1.0)
+            mapCoordinator.currentAdapter.applyCamera(cam, animated: true)
+        case .zoomOut:
+            var cam = mapCoordinator.cameraState
+            cam.canonicalZoom = max(2.0, cam.canonicalZoom - 1.0)
+            mapCoordinator.currentAdapter.applyCamera(cam, animated: true)
+        case .confirm:
+            if joystick.activeContext == .music {
+                mediaCall.togglePlayPause()
+            } else if !mapCoordinator.isFollowLocked {
+                mapCoordinator.recenterOnRider()
+            } else {
+                mediaCall.togglePlayPause()
+            }
+        case .left:
+            if joystick.activeContext == .music || joystick.selectedProfile == .compactMediaNav {
+                mediaCall.previousTrack()
+            } else {
+                var cam = mapCoordinator.cameraState
+                cam.longitude = max(-180.0, cam.longitude - 0.004)
+                mapCoordinator.currentAdapter.applyCamera(cam, animated: true)
+            }
+        case .right:
+            if joystick.activeContext == .music || joystick.selectedProfile == .compactMediaNav {
+                mediaCall.nextTrack()
+            } else {
+                var cam = mapCoordinator.cameraState
+                cam.longitude = min(180.0, cam.longitude + 0.004)
+                mapCoordinator.currentAdapter.applyCamera(cam, animated: true)
+            }
+        case .up:
+            var cam = mapCoordinator.cameraState
+            cam.latitude = min(85.0, cam.latitude + 0.004)
+            mapCoordinator.currentAdapter.applyCamera(cam, animated: true)
+        case .down:
+            var cam = mapCoordinator.cameraState
+            cam.latitude = max(-85.0, cam.latitude - 0.004)
+            mapCoordinator.currentAdapter.applyCamera(cam, animated: true)
+        case .back:
+            isHardwareSheetPresented = false
+            isGarageSheetPresented = false
+            isOSMSheetPresented = false
+            isDashSettingsPresented = false
+            isHelpSheetPresented = false
+        case .nextContext:
+            bannerMessage = "Joystick mode: \(joystick.activeContext.rawValue)"
+        }
     }
 
     private func handleGPXImportResult(_ result: Result<[URL], Error>) {
