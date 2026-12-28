@@ -1,0 +1,31 @@
+# macOS & Windows OS junk
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Xcode & Swift Package Manager
+.build/
+.swiftpm/
+DerivedData/
+build/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# CocoaPods / Carthage / Frameworks cache
+Pods/
+Carthage/Build/
+
+# Secrets, Signing & Environment (NEVER commit API keys or certificates)
+.env
+.env.*
+*.p12
+*.cer
+*.mobileprovision
+Secrets.plist
+GoogleService-Info.plist
