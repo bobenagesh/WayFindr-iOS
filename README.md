@@ -16,7 +16,7 @@ Native iOS motorcycle navigation & telemetry cockpit inspired by [`1857rebels/Wa
 ## Building & Sideloading from Windows (No Mac Required)
 
 1. **Trigger or check the cloud macOS build:**
-   - Every push to `main` automatically runs **Build WayFindr iOS (.ipa)** on GitHub's `macos-15` runner.
+   - Every push to `main` automatically runs **Build WayFindr iOS (.ipa)** on GitHub's `macos-latest` (Xcode 26 / Swift 6.2 Liquid Glass) runner.
    - You can also run it manually under the repository's **Actions → Build WayFindr iOS (.ipa) → Run workflow**.
    - Leave `include_carplay_entitlement` **unchecked** for standard `iloader` sideloading (only enable it when signing with an Apple Developer account approved for `com.apple.developer.carplay-maps`).
 2. **Download `WayFindr-unsigned.ipa`:**
