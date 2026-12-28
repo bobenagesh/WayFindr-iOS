@@ -952,8 +952,8 @@ public final class MapCoordinator: ObservableObject {
     private let mapplsAdapter: MapplsAdapter
     private let connectivityMonitor: MapConnectivityMonitor
 
-    private var autoRecenterTask: Task<Void, Never>?
-    private var thermalObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var autoRecenterTask: Task<Void, Never>?
+    nonisolated(unsafe) private var thermalObserver: NSObjectProtocol?
 
     public init(
         initialEngine: WayFindrMapEngine = .mappls,

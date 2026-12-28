@@ -1,0 +1,30 @@
+# WayFindr iOS
+
+Native iOS motorcycle navigation & telemetry cockpit inspired by [`1857rebels/WayFindr`](https://github.com/1857rebels/WayFindr), tailored for the **Royal Enfield Himalayan 450** (4-inch round TFT cockpit viewport at `526×300`), **iOS 26/27 Liquid Glass** (with iOS 18+ `.ultraThinMaterial` fallback), and **Apple CarPlay**.
+
+## Architecture (`Sources/`)
+
+| Module | Scope |
+| :--- | :--- |
+| `Sources/WayFindrStep1Core.swift` | Liquid Glass + iOS 18+ fallback, `MotionLockPolicy` (> 5 km/h), `TPMSSensorRegistry` Learn Mode, read-only `OBDCommandFirewall`, Keychain secret store, thermal monitor. |
+| `Sources/WayFindrStep2Mapping.swift` | `MapCoordinator`, `MapLibreOSMAdapter` (offline mountain corridor packs), `GoogleMapsAdapter`, `MapplsAdapter` (2-Wheeler default + eLoc validation), 8s offline failover / 30s recovery hysteresis, thermal FPS governor. |
+| `Sources/WayFindrStep3Hardware.swift` | Passive CoreBluetooth Bosch TPMS `0xFF` BLE scanner + Learn Mode valve-tap detection, read-only BLE GATT (`FFF0`/`FFE0`/`18F0`) & Wi-Fi TCP ELM327 OBD-II streamer via `OBDCommandFirewall`, Sherpa 450 offline simulator. |
+| `Sources/WayFindrStep4CockpitUI.swift` | `526×300` Round TFT & full-screen iPhone Liquid Glass HUD, Sherpa 450 tachometer (4,700–5,700 RPM amber buzz band, 8,000+ RPM redline), TPMS PSI/kPa cards, OBD strip, GPX route importer, SwiftData garage/expenses. |
+| `Sources/WayFindrStep5CarPlay.swift` | `CPTemplateApplicationSceneDelegate`, `CPMapTemplate` turn-by-turn navigation, proactive TPMS puncture alerts, read-only telemetry screen, and `CPInstrumentClusterController`. |
+| `Sources/WayFindrApp.swift` | SwiftUI `@main` app entry point wiring shared iPhone + CarPlay coordinators and SwiftData container. |
+
+## Building & Sideloading from Windows (No Mac Required)
+
+1. **Trigger or check the cloud macOS build:**
+   - Every push to `main` automatically runs **Build WayFindr iOS (.ipa)** on GitHub's `macos-15` runner.
+   - You can also run it manually under the repository's **Actions → Build WayFindr iOS (.ipa) → Run workflow**.
+   - Leave `include_carplay_entitlement` **unchecked** for standard `iloader` sideloading (only enable it when signing with an Apple Developer account approved for `com.apple.developer.carplay-maps`).
+2. **Download `WayFindr-unsigned.ipa`:**
+   - Open the finished workflow run in GitHub **Actions**, scroll to **Artifacts**, and download **`WayFindr-unsigned-ipa`**.
+   - Unzip it on Windows to extract `WayFindr-unsigned.ipa`.
+3. **Sideload to your iPhone with `iloader`:**
+   - Connect your iPhone to your Windows PC via USB, open **`iloader`**, select `WayFindr-unsigned.ipa`, and sign/install with your Apple ID.
+   - On iPhone, trust your developer profile under **Settings → General → VPN & Device Management**.
+4. **Test Indoors First:**
+   - Tap **Sherpa Sim** in the cockpit action bar to preview live RPM (4,700–5,700 amber buzz band & 8,000+ redline), speed, coolant, voltage, and simulated Front/Rear TPMS readings.
+   - Tap **Hardware → Learn Front / Learn Rear** while stationary (`<= 5 km/h`) to pair physical Bosch BLE TPMS sensors.

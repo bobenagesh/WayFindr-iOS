@@ -421,7 +421,7 @@ public struct WayFindrKeychainStore: Sendable {
 public final class WayFindrThermalMonitor: ObservableObject {
     @Published public private(set) var thermalState: ProcessInfo.ThermalState
 
-    private var observer: NSObjectProtocol?
+    nonisolated(unsafe) private var observer: NSObjectProtocol?
 
     public var shouldReduceGlassShaders: Bool {
         thermalState == .serious || thermalState == .critical
