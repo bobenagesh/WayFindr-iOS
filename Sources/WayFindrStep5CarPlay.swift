@@ -628,7 +628,7 @@ extension WayFindrCarPlaySceneDelegate: CPMapTemplateDelegate {
 @MainActor
 public final class WayFindrCarPlayInstrumentClusterSceneDelegate: UIResponder,
     CPTemplateApplicationInstrumentClusterSceneDelegate,
-    CPInstrumentClusterControllerDelegate {
+    @MainActor CPInstrumentClusterControllerDelegate {
 
     private let bridge: WayFindrCarPlaySharedBridge
     private var instrumentClusterController: CPInstrumentClusterController?
@@ -674,7 +674,7 @@ public final class WayFindrCarPlayInstrumentClusterSceneDelegate: UIResponder,
 
     // MARK: CPInstrumentClusterControllerDelegate
 
-    public func instrumentClusterControllerDidConnectWindow(_ instrumentClusterWindow: UIWindow) {
+    public func instrumentClusterControllerDidConnect(_ instrumentClusterWindow: UIWindow) {
         attachClusterMap(to: instrumentClusterWindow)
     }
 

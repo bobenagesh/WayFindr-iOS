@@ -768,19 +768,19 @@ public enum OBDPIDParser {
 // MARK: - 5. Primary BLE GATT OBD-II Transport (CarPlay Wi-Fi Safe)
 
 private final class BLEOBDGATTBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unchecked Sendable {
-    private static let supportedServiceUUIDs: [CBUUID] = [
+    nonisolated(unsafe) private static let supportedServiceUUIDs: [CBUUID] = [
         CBUUID(string: "FFF0"), // Standard ELM327 BLE (Veepeak, Vgate, generic)
         CBUUID(string: "FFE0"), // HM-10 / ELM327 BLE serial bridge
         CBUUID(string: "18F0")  // Vgate iCar Pro / STN2120 BLE 4.0
     ]
 
-    private static let preferredWriteUUIDs: Set<CBUUID> = [
+    nonisolated(unsafe) private static let preferredWriteUUIDs: Set<CBUUID> = [
         CBUUID(string: "FFF2"),
         CBUUID(string: "FFE1"),
         CBUUID(string: "2AF1")
     ]
 
-    private static let preferredNotifyUUIDs: Set<CBUUID> = [
+    nonisolated(unsafe) private static let preferredNotifyUUIDs: Set<CBUUID> = [
         CBUUID(string: "FFF1"),
         CBUUID(string: "FFE1"),
         CBUUID(string: "2AF0")
@@ -1797,14 +1797,17 @@ public final class WayFindrHardwareCoordinator: ObservableObject {
         let currentThermal = thermalMonitor.thermalState
         let currentSpeed = externalGPSSpeedKmh
 
+        let onStateChange: @Sendable (OBDConnectionState) -> Void = { [weak self] state in
+            guard let coordinator = self else { return }
+            Task { @MainActor in
+                coordinator.obdConnectionState = state
+            }
+        }
+
         streamConsumerTask = Task { [weak self] in
             await streamer.updateThermalState(currentThermal)
             await streamer.updateExternalSpeed(kmh: currentSpeed)
-            let stream = await streamer.startStreaming { state in
-                Task { @MainActor [weak self] in
-                    self?.obdConnectionState = state
-                }
-            }
+            let stream = await streamer.startStreaming(onStateChange: onStateChange)
             for await snapshot in stream {
                 guard !Task.isCancelled, let self else { break }
                 self.obdSnapshot = snapshot

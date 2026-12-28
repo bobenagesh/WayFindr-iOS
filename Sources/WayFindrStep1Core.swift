@@ -449,7 +449,7 @@ public final class WayFindrThermalMonitor: ObservableObject {
 
 // MARK: - 7. iOS 26/27 Liquid Glass + iOS 18+ .ultraThinMaterial Fallback
 
-public struct WayFindrGlassSurfaceModifier<S: Shape>: ViewModifier {
+public struct WayFindrGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     private let shape: S
     private let interactive: Bool
     private let reduceShaders: Bool
@@ -485,7 +485,7 @@ public struct WayFindrGlassSurfaceModifier<S: Shape>: ViewModifier {
 }
 
 public extension View {
-    func wayFindrLiquidGlass<S: Shape>(
+    func wayFindrLiquidGlass<S: InsettableShape>(
         in shape: S = RoundedRectangle(cornerRadius: 20, style: .continuous),
         interactive: Bool = true,
         reduceShaders: Bool = false

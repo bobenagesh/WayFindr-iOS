@@ -754,7 +754,7 @@ public final class MapLibreOSMAdapter: NSObject, MapEngineAdapterProtocol {
 }
 
 #if canImport(MapLibre)
-extension MapLibreOSMAdapter: MLNMapViewDelegate {
+extension MapLibreOSMAdapter: @MainActor MLNMapViewDelegate {
     public func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
         if let pendingRoute {
             applyStyleBackedRoute(pendingRoute, to: style)

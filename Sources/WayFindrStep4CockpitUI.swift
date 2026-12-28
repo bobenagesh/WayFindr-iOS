@@ -700,7 +700,7 @@ public struct OBDTelemetryStripView: View {
                 color = .secondary
             }
         }
-        return Text(label)
+        Text(label)
             .font(.caption2.weight(.heavy))
             .foregroundStyle(color)
             .padding(.horizontal, 6)
