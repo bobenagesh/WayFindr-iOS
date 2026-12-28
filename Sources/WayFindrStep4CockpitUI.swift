@@ -1538,10 +1538,13 @@ public struct WayFindrCockpitRootView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @StateObject private var osmManager = WayFindrOSMManager()
+
     @State private var layoutMode: WayFindrCockpitLayoutMode = .roundTFT526x300
     @State private var activeManeuver: NavigationManeuver
     @State private var isHardwareSheetPresented = false
     @State private var isGarageSheetPresented = false
+    @State private var isOSMSheetPresented = false
     @State private var isGPXImporterPresented = false
     @State private var bannerMessage: String?
 
@@ -1594,6 +1597,16 @@ public struct WayFindrCockpitRootView: View {
         }
         .sheet(isPresented: $isGarageSheetPresented) {
             WayFindrGarageSheet(isMotionLocked: isMotionLocked)
+        }
+        .sheet(isPresented: $isOSMSheetPresented) {
+            WayFindrOSMSearchSheet(
+                osmManager: osmManager,
+                mapCoordinator: mapCoordinator,
+                isMotionLocked: isMotionLocked
+            ) { maneuver in
+                activeManeuver = maneuver
+                bannerMessage = osmManager.statusMessage ?? "OpenStreetMap route active."
+            }
         }
         .fileImporter(
             isPresented: $isGPXImporterPresented,
@@ -1922,6 +1935,19 @@ public struct WayFindrCockpitRootView: View {
                         } else {
                             hardwareCoordinator.startOBD(transport: .sherpa450Simulator)
                         }
+                    }
+
+                    gloveButton(
+                        title: isMotionLocked ? "OSM Locked" : "OSM",
+                        systemImage: isMotionLocked ? "lock.fill" : "globe.asia.australia.fill",
+                        accentColor: isMotionLocked ? WayFindrDesignTokens.Colors.warningAmber : WayFindrDesignTokens.Colors.telemetryAccent,
+                        accessibilityHint: isMotionLocked ? "Locked while riding above 5 km/h" : "Opens OpenStreetMap styles, destination search, nearby rider POIs, and offline downloads"
+                    ) {
+                        guard !isMotionLocked else {
+                            bannerMessage = "OpenStreetMap search is locked above 5 km/h."
+                            return
+                        }
+                        isOSMSheetPresented = true
                     }
 
                     gloveButton(

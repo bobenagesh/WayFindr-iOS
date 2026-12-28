@@ -613,7 +613,8 @@ public final class MapLibreOSMAdapter: NSObject, MapEngineAdapterProtocol {
     public var onUserGestureInteraction: (() -> Void)?
     public var onCameraDidIdle: ((MapCameraState) -> Void)?
 
-    private let styleURL: URL
+    private var styleURL: URL
+    private var customStyleJSON: String?
     private var thermalTier: MapThermalTier = .nominal
     private var currentRouteCount: Int = 0
     private var pendingRoute: RouteOverlayModel?
@@ -634,7 +635,13 @@ public final class MapLibreOSMAdapter: NSObject, MapEngineAdapterProtocol {
 
     public func makeMapView() -> UIView {
         #if canImport(MapLibre)
-        let view = MLNMapView(frame: .zero, styleURL: styleURL)
+        let view: MLNMapView
+        if let customStyleJSON {
+            view = MLNMapView(frame: .zero)
+            view.styleJSON = customStyleJSON
+        } else {
+            view = MLNMapView(frame: .zero, styleURL: styleURL)
+        }
         view.showsUserLocation = true
         view.userTrackingMode = .followWithCourse
         view.delegate = self
@@ -645,6 +652,25 @@ public final class MapLibreOSMAdapter: NSObject, MapEngineAdapterProtocol {
         self.fallbackView = view
         return view
         #endif
+    }
+
+    /// Switches the active MapLibre style to a remote OpenStreetMap vector/style URL.
+    public func applyStyleURL(_ url: URL) {
+        styleURL = url
+        customStyleJSON = nil
+        #if canImport(MapLibre)
+        mapView?.styleURL = url
+        #endif
+        SanitizedMapLogger.info("MapLibre OSM style switched to URL: \(url.lastPathComponent)")
+    }
+
+    /// Switches the active MapLibre style to an inline GL Style JSON (e.g. Classic OSM or OpenTopoMap raster).
+    public func applyStyleJSON(_ json: String) {
+        customStyleJSON = json
+        #if canImport(MapLibre)
+        mapView?.styleJSON = json
+        #endif
+        SanitizedMapLogger.info("MapLibre OSM style switched to inline raster/topo JSON.")
     }
 
     public func makeCarPlayMapView() -> UIView {
