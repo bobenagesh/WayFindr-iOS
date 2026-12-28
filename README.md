@@ -21,7 +21,9 @@ Native iOS motorcycle navigation & telemetry cockpit inspired by [`1857rebels/Wa
    - Leave `include_carplay_entitlement` **unchecked** for standard `iloader` sideloading (only enable it when signing with an Apple Developer account approved for `com.apple.developer.carplay-maps`).
 2. **Download the right artifact for your target:**
    - **Real iPhone (`iloader` sideloading):** Download **`WayFindr-unsigned-ipa`**, unzip it to get `WayFindr-unsigned.ipa`, and install via `iloader`.
-   - **Browser iOS Simulator (Appetize.io):** Download **`WayFindr-simulator-app`** (`WayFindr-simulator-app.zip`) and upload that `.zip` directly to Appetize.io (it is built with `-sdk iphonesimulator` for `arm64 + x86_64`).
+   - **Browser iOS Simulator (Appetize.io — Automatic or Manual):**
+     - **Automatic:** Add your Appetize API token as a GitHub Repository Secret named **`APPETIZE_API_TOKEN`** under **Settings → Secrets and variables → Actions** (and optionally **`APPETIZE_PUBLIC_KEY`** to reuse one fixed emulator link). Every push will auto-upload `WayFindr-simulator.app.zip` and post a clickable **Launch Cockpit (Landscape iPhone)** link right in the GitHub Actions run summary!
+     - **Manual:** Download **`WayFindr-simulator-app`** (`WayFindr-simulator-app.zip`) and drag-and-drop it directly onto https://appetize.io.
 3. **Sideload to your iPhone with `iloader`:**
    - Connect your iPhone to your Windows PC via USB, open **`iloader`**, select `WayFindr-unsigned.ipa`, and sign/install with your Apple ID.
    - On iPhone, trust your developer profile under **Settings → General → VPN & Device Management**.

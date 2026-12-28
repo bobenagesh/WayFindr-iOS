@@ -34,12 +34,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate Info.plist, Entitlements, JSON Assets & Safety Guardrails
         run: |
           python3 - <<'PY'
-          import json, pathlib, plistlib, sys
+          import json, pathlib, plistlib
 
           for plist_path in [
               "Resources/Info.plist",
@@ -64,13 +64,13 @@ jobs:
           PY
 
   build-unsigned-ipa:
-    name: Build Unsigned iOS IPA (Pinned macOS Pool)
+    name: Build iOS Device IPA & Appetize Simulator (Pinned macOS Pool)
     needs: preflight-linux
     runs-on: ${{ inputs.macos_runner || 'macos-26' }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Show Xcode & Swift version
         run: |
@@ -78,7 +78,7 @@ jobs:
           swift --version
 
       - name: Cache Swift Package Manager (MapLibre)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             build/SourcePackages
@@ -138,7 +138,7 @@ jobs:
           ls -lh build/WayFindr-unsigned.ipa
 
       - name: Upload WayFindr-unsigned.ipa artifact (Real iPhone / iloader)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: WayFindr-unsigned-ipa
           path: build/WayFindr-unsigned.ipa
@@ -162,7 +162,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM=""
 
-      - name: Stage Simulator WayFindr.app for Appetize.io
+      - name: Package Simulator WayFindr.app for Appetize.io
         run: |
           SIM_APP="$(find build/DerivedDataSim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'WayFindr.app' -print -quit)"
           if [ -z "$SIM_APP" ]; then
@@ -171,12 +171,62 @@ jobs:
           fi
           mkdir -p build/simulator-bundle
           cp -R "$SIM_APP" build/simulator-bundle/
-          ls -lh build/simulator-bundle/WayFindr.app
+          (cd build/simulator-bundle && zip -qry "../WayFindr-simulator.app.zip" WayFindr.app)
+          ls -lh build/WayFindr-simulator.app.zip
 
-      - name: Upload WayFindr-simulator-app artifact (Drag-and-drop to Appetize.io)
-        uses: actions/upload-artifact@v4
+      - name: Upload WayFindr-simulator-app artifact (Manual Appetize.io fallback)
+        uses: actions/upload-artifact@v7
         with:
           name: WayFindr-simulator-app
           path: build/simulator-bundle
           retention-days: 30
           if-no-files-found: error
+
+      - name: Auto-Upload Simulator Build to Appetize.io
+        env:
+          APPETIZE_API_TOKEN: ${{ secrets.APPETIZE_API_TOKEN }}
+          APPETIZE_PUBLIC_KEY: ${{ secrets.APPETIZE_PUBLIC_KEY }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          if [ -z "$APPETIZE_API_TOKEN" ]; then
+            {
+              echo "## Appetize.io Auto-Upload Skipped"
+              echo "Add repository secret \`APPETIZE_API_TOKEN\` (and optional \`APPETIZE_PUBLIC_KEY\`) under **Settings → Secrets and variables → Actions** to auto-upload every build to Appetize.io."
+              echo ""
+              echo "In the meantime, download the **\`WayFindr-simulator-app\`** artifact below and drag-and-drop it directly onto [appetize.io](https://appetize.io)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "APPETIZE_API_TOKEN not set; skipping automatic Appetize upload."
+            exit 0
+          fi
+
+          if [ -n "$APPETIZE_PUBLIC_KEY" ]; then
+            UPLOAD_URL="https://api.appetize.io/v1/apps/${APPETIZE_PUBLIC_KEY}"
+          else
+            UPLOAD_URL="https://api.appetize.io/v1/apps"
+          fi
+
+          RESPONSE="$(curl --fail --silent --show-error -X POST "$UPLOAD_URL" \
+            -H "X-API-KEY: ${APPETIZE_API_TOKEN}" \
+            -F "file=@build/WayFindr-simulator.app.zip" \
+            -F "platform=ios" \
+            -F "note=WayFindr iOS (${SHORT_SHA:0:7})")"
+
+          export APPETIZE_RESPONSE="$RESPONSE"
+          python3 - <<'PY'
+          import json, os
+
+          data = json.loads(os.environ["APPETIZE_RESPONSE"])
+          public_key = data.get("publicKey", "")
+          app_url = data.get("appURL") or f"https://appetize.io/app/{public_key}"
+          landscape_url = f"{app_url}?orientation=landscape&device=iphone15pro"
+
+          print(f"Appetize upload complete! Public Key: {public_key}")
+          print(f"Launch Landscape Emulator: {landscape_url}")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as f:
+                  f.write("## Live Appetize.io iOS Emulator Ready\n\n")
+                  f.write(f"- **Launch Cockpit (Landscape iPhone):** [{landscape_url}]({landscape_url})\n")
+                  f.write(f"- **Appetize Public Key:** `{public_key}` *(save as `APPETIZE_PUBLIC_KEY` secret to reuse this exact URL on future pushes)*\n")
+          PY
