@@ -675,10 +675,18 @@ public final class WayFindrMediaCallController: ObservableObject {
     @Published public private(set) var callState: DashCallState = .idle
     @Published public private(set) var lastCallNotice: String?
 
+    #if !targetEnvironment(simulator)
     private let musicPlayer = MPMusicPlayerController.systemMusicPlayer
+    #endif
     private let callController = CXCallController()
     private var callBridge: CallObserverBridge?
     nonisolated(unsafe) private var mediaObservers: [NSObjectProtocol] = []
+    private let simulatorTracks: [(title: String, artist: String)] = [
+        ("Himalayan Highway", "Sherpa 450 Ride Mix"),
+        ("Khardung La Sunrise", "Mountain Touring FM"),
+        ("Coastal Ghats Cruise", "Open Road Radio")
+    ]
+    private var simulatorTrackIndex: Int = 0
 
     public init() {
         setupMusicObservers()
@@ -692,22 +700,38 @@ public final class WayFindrMediaCallController: ObservableObject {
     }
 
     public func togglePlayPause() {
+        #if targetEnvironment(simulator)
+        media.isPlaying.toggle()
+        #else
         if musicPlayer.playbackState == .playing {
             musicPlayer.pause()
         } else {
             musicPlayer.play()
         }
         refreshMediaSnapshot()
+        #endif
     }
 
     public func nextTrack() {
+        #if targetEnvironment(simulator)
+        simulatorTrackIndex = (simulatorTrackIndex + 1) % simulatorTracks.count
+        let track = simulatorTracks[simulatorTrackIndex]
+        media = DashMediaSnapshot(title: track.title, artist: track.artist, isPlaying: true)
+        #else
         musicPlayer.skipToNextItem()
         refreshMediaSnapshot()
+        #endif
     }
 
     public func previousTrack() {
+        #if targetEnvironment(simulator)
+        simulatorTrackIndex = (simulatorTrackIndex - 1 + simulatorTracks.count) % simulatorTracks.count
+        let track = simulatorTracks[simulatorTrackIndex]
+        media = DashMediaSnapshot(title: track.title, artist: track.artist, isPlaying: true)
+        #else
         musicPlayer.skipToPreviousItem()
         refreshMediaSnapshot()
+        #endif
     }
 
     public func answerIncomingCall() {
@@ -753,6 +777,10 @@ public final class WayFindrMediaCallController: ObservableObject {
     }
 
     private func setupMusicObservers() {
+        #if targetEnvironment(simulator)
+        let track = simulatorTracks[0]
+        media = DashMediaSnapshot(title: track.title, artist: track.artist, isPlaying: false)
+        #else
         musicPlayer.beginGeneratingPlaybackNotifications()
         refreshMediaSnapshot()
 
@@ -761,25 +789,30 @@ public final class WayFindrMediaCallController: ObservableObject {
             object: musicPlayer,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refreshMediaSnapshot() }
+            let controller = self
+            Task { @MainActor in controller?.refreshMediaSnapshot() }
         }
         let stateObs = NotificationCenter.default.addObserver(
             forName: .MPMusicPlayerControllerPlaybackStateDidChange,
             object: musicPlayer,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refreshMediaSnapshot() }
+            let controller = self
+            Task { @MainActor in controller?.refreshMediaSnapshot() }
         }
         mediaObservers = [itemObs, stateObs]
+        #endif
     }
 
     private func refreshMediaSnapshot() {
+        #if !targetEnvironment(simulator)
         let item = musicPlayer.nowPlayingItem
         media = DashMediaSnapshot(
             title: item?.title ?? "",
             artist: item?.artist ?? "",
             isPlaying: musicPlayer.playbackState == .playing
         )
+        #endif
     }
 
     private func setupCallObserver() {
