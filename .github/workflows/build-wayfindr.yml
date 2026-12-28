@@ -137,10 +137,46 @@ jobs:
           (cd build/ipa && zip -qry "../WayFindr-unsigned.ipa" Payload)
           ls -lh build/WayFindr-unsigned.ipa
 
-      - name: Upload WayFindr-unsigned.ipa artifact
+      - name: Upload WayFindr-unsigned.ipa artifact (Real iPhone / iloader)
         uses: actions/upload-artifact@v4
         with:
           name: WayFindr-unsigned-ipa
           path: build/WayFindr-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Build WayFindr.app (iOS Simulator — Appetize.io / Cloud Simulators)
+        run: |
+          xcodebuild build \
+            -project WayFindr.xcodeproj \
+            -scheme WayFindr \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/DerivedDataSim \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS="arm64 x86_64" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Stage Simulator WayFindr.app for Appetize.io
+        run: |
+          SIM_APP="$(find build/DerivedDataSim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'WayFindr.app' -print -quit)"
+          if [ -z "$SIM_APP" ]; then
+            echo "Error: Simulator WayFindr.app not found."
+            exit 1
+          fi
+          mkdir -p build/simulator-bundle
+          cp -R "$SIM_APP" build/simulator-bundle/
+          ls -lh build/simulator-bundle/WayFindr.app
+
+      - name: Upload WayFindr-simulator-app artifact (Drag-and-drop to Appetize.io)
+        uses: actions/upload-artifact@v4
+        with:
+          name: WayFindr-simulator-app
+          path: build/simulator-bundle
           retention-days: 30
           if-no-files-found: error

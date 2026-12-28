@@ -19,9 +19,9 @@ Native iOS motorcycle navigation & telemetry cockpit inspired by [`1857rebels/Wa
    - Every push to `main` automatically runs **Build WayFindr iOS (.ipa)** on GitHub's `macos-latest` (Xcode 26 / Swift 6.2 Liquid Glass) runner.
    - You can also run it manually under the repository's **Actions → Build WayFindr iOS (.ipa) → Run workflow**.
    - Leave `include_carplay_entitlement` **unchecked** for standard `iloader` sideloading (only enable it when signing with an Apple Developer account approved for `com.apple.developer.carplay-maps`).
-2. **Download `WayFindr-unsigned.ipa`:**
-   - Open the finished workflow run in GitHub **Actions**, scroll to **Artifacts**, and download **`WayFindr-unsigned-ipa`**.
-   - Unzip it on Windows to extract `WayFindr-unsigned.ipa`.
+2. **Download the right artifact for your target:**
+   - **Real iPhone (`iloader` sideloading):** Download **`WayFindr-unsigned-ipa`**, unzip it to get `WayFindr-unsigned.ipa`, and install via `iloader`.
+   - **Browser iOS Simulator (Appetize.io):** Download **`WayFindr-simulator-app`** (`WayFindr-simulator-app.zip`) and upload that `.zip` directly to Appetize.io (it is built with `-sdk iphonesimulator` for `arm64 + x86_64`).
 3. **Sideload to your iPhone with `iloader`:**
    - Connect your iPhone to your Windows PC via USB, open **`iloader`**, select `WayFindr-unsigned.ipa`, and sign/install with your Apple ID.
    - On iPhone, trust your developer profile under **Settings → General → VPN & Device Management**.
