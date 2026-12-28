@@ -6,16 +6,67 @@ on:
       - main
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: "Pinned macOS runner pool (macos-26 for Xcode 26 Liquid Glass, or macos-15)"
+        type: choice
+        required: false
+        default: "macos-26"
+        options:
+          - macos-26
+          - macos-15
       include_carplay_entitlement:
         description: "Include restricted com.apple.developer.carplay-maps entitlement (keep false for iloader sideloading)"
         type: boolean
         required: false
         default: false
+  # Optional scheduled nightly build — offset to an odd minute (17) to avoid :00/:15/:30/:45 GitHub scheduler spikes:
+  # schedule:
+  #   - cron: "17 6 * * *"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  preflight-linux:
+    name: Pre-Flight Validation (Linux)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Info.plist, Entitlements, JSON Assets & Safety Guardrails
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, plistlib, sys
+
+          for plist_path in [
+              "Resources/Info.plist",
+              "Resources/WayFindr.entitlements",
+              "Resources/WayFindr-Sideload.entitlements",
+          ]:
+              with open(plist_path, "rb") as f:
+                  plistlib.load(f)
+              print(f"PLIST OK: {plist_path}")
+
+          for json_path in [
+              "Resources/Assets.xcassets/Contents.json",
+              "Resources/Assets.xcassets/AppIcon.appiconset/Contents.json",
+          ]:
+              with open(json_path, "r", encoding="utf-8") as f:
+                  json.load(f)
+              print(f"JSON OK: {json_path}")
+
+          sources = sorted(pathlib.Path("Sources").glob("*.swift"))
+          assert len(sources) >= 6, f"Expected >=6 Swift source files, found {len(sources)}"
+          print(f"SWIFT SOURCES OK: {len(sources)} files")
+          PY
+
   build-unsigned-ipa:
-    name: Build Unsigned iOS IPA (macOS Cloud)
-    runs-on: macos-latest
+    name: Build Unsigned iOS IPA (Pinned macOS Pool)
+    needs: preflight-linux
+    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
 
     steps:
       - name: Checkout repository
@@ -26,19 +77,30 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Cache Swift Package Manager (MapLibre)
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-spm-${{ hashFiles('project.yml', 'Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Install XcodeGen (skip Homebrew auto-update)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
 
       - name: Generate WayFindr.xcodeproj
         run: xcodegen generate --spec project.yml
 
-      - name: Resolve Swift Package dependencies
-        run: |
-          xcodebuild -resolvePackageDependencies \
-            -project WayFindr.xcodeproj \
-            -scheme WayFindr
-
-      - name: Build WayFindr.app (Release, Unsigned)
+      - name: Build WayFindr.app (Release, Unsigned iOS arm64)
         env:
           INCLUDE_CARPLAY: ${{ inputs.include_carplay_entitlement == true }}
         run: |
@@ -55,6 +117,7 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/DerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGN_ENTITLEMENTS="$ENTITLEMENTS_PATH" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
