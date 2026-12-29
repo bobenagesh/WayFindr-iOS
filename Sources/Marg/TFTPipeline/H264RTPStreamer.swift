@@ -49,6 +49,8 @@ public final class H264RTPStreamer: @unchecked Sendable {
     private var compressionSession: VTCompressionSession?
     private var udpFD: Int32 = -1
     private var destAddr = sockaddr_in()
+    private var lastDashIPv4: String = K1GConstants.dashIPv4
+    private var lastVideoPort: UInt16 = K1GConstants.videoPort
 
     private let width: Int32 = Int32(K1GConstants.videoWidth)
     private let height: Int32 = Int32(K1GConstants.videoHeight)
@@ -105,6 +107,8 @@ public final class H264RTPStreamer: @unchecked Sendable {
         encodeQueue.async { [weak self] in
             guard let self else { return }
             self.teardownInternal()
+            self.lastDashIPv4 = dashIPv4
+            self.lastVideoPort = videoPort
             guard self.openUDPSocket(ip: dashIPv4, port: videoPort) else { return }
             guard self.createCompressionSession() else {
                 self.closeUDPSocket()
@@ -153,7 +157,7 @@ public final class H264RTPStreamer: @unchecked Sendable {
                 infoFlagsOut: nil
             )
 
-            if status == kVTInvalidSessionErr || status == kVTVideoEncoderMalfunctionErr {
+            if status != noErr {
                 self.encoderRecoveries += 1
                 self.destroyCompressionSession()
                 if self.createCompressionSession(), let recovered = self.compressionSession {
@@ -425,14 +429,36 @@ public final class H264RTPStreamer: @unchecked Sendable {
     }
 
     private func sendUDPBytes(_ bytes: [UInt8]) {
-        guard udpFD >= 0, !bytes.isEmpty else { return }
+        guard !bytes.isEmpty else { return }
+        if udpFD < 0 {
+            guard openUDPSocket(ip: lastDashIPv4, port: lastVideoPort) else { return }
+        }
         var addr = destAddr
-        _ = bytes.withUnsafeBytes { rawBuf in
+        let sent: ssize_t = bytes.withUnsafeBytes { rawBuf in
             withUnsafePointer(to: &addr) { addrPtr in
                 addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
                     Darwin.sendto(udpFD, rawBuf.baseAddress, bytes.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
+        }
+        if sent < 0 {
+            let err = errno
+            // Recover transparently if iOS reclaimed the BSD UDP FD across lock/minimize transitions.
+            if err == EBADF || err == EPIPE || err == ENOTCONN || err == ENETRESET {
+                closeUDPSocket()
+                if openUDPSocket(ip: lastDashIPv4, port: lastVideoPort) {
+                    pendingForceKeyframe = true
+                    var retryAddr = destAddr
+                    _ = bytes.withUnsafeBytes { rawBuf in
+                        withUnsafePointer(to: &retryAddr) { addrPtr in
+                            addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                                Darwin.sendto(udpFD, rawBuf.baseAddress, bytes.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                            }
+                        }
+                    }
+                }
+            }
+            return
         }
         rtpPacketsSent += 1
     }

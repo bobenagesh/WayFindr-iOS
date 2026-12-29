@@ -41,6 +41,7 @@ private struct MargRootFlowView: View {
                     withAnimation(.easeOut(duration: 0.35)) {
                         showSplash = false
                     }
+                    container.navigationCoordinator.requestLocationPermissions()
                 }
                 .transition(.opacity)
                 .zIndex(10)

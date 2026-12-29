@@ -15,6 +15,7 @@ import AVFoundation
 import Combine
 import CoreLocation
 import Foundation
+import UIKit
 
 @MainActor
 public final class NavigationCoordinator: NSObject, ObservableObject {
@@ -33,6 +34,16 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
 
     private let locationManager = CLLocationManager()
     private let speechSynthesizer = AVSpeechSynthesizer()
+
+    // Bulletproof iOS lock-screen / minimized keep-alive:
+    // Calling AVAudioSession.setActive(true) alone does NOT activate iOS `audio` background mode;
+    // a silent zero-amplitude PCM loop on AVAudioEngine keeps the process alive indefinitely
+    // alongside continuous CoreLocation updates without interrupting or ducking rider music.
+    private var keepAliveAudioEngine: AVAudioEngine?
+    private var keepAlivePlayerNode: AVAudioPlayerNode?
+    private var isStreamingKeepAliveActive: Bool = false
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
 
     private weak var dashboard: MargDashboardState?
     private weak var rideStore: MargRideHistoryStore?
@@ -57,7 +68,89 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.activityType = .automotiveNavigation
-        locationManager.distanceFilter = 4
+        locationManager.distanceFilter = kCLDistanceFilterNone
+        installBackgroundLifecycleObservers()
+    }
+
+    deinit {
+        for obs in lifecycleObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    private func installBackgroundLifecycleObservers() {
+        let bgObs = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleEnteredBackground()
+            }
+        }
+        let fgObs = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.endBackgroundGraceTask()
+                if self?.shouldMaintainBackgroundKeepAlive == true {
+                    self?.ensureSilentAudioLoopRunning()
+                }
+            }
+        }
+        let intObs = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let typeVal = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            Task { @MainActor [weak self] in
+                guard let self, self.shouldMaintainBackgroundKeepAlive else { return }
+                if typeVal == AVAudioSession.InterruptionType.ended.rawValue {
+                    self.configureBackgroundAudioSession(active: true)
+                    self.ensureSilentAudioLoopRunning()
+                }
+            }
+        }
+        let resetObs = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.shouldMaintainBackgroundKeepAlive else { return }
+                self.stopSilentAudioLoop()
+                self.configureBackgroundAudioSession(active: true)
+                self.ensureSilentAudioLoopRunning()
+            }
+        }
+        lifecycleObservers = [bgObs, fgObs, intObs, resetObs]
+    }
+
+    private var shouldMaintainBackgroundKeepAlive: Bool {
+        (isStreamingKeepAliveActive || isNavigating) && (dashboard?.screenOffStreamingEnabled ?? true)
+    }
+
+    private func handleEnteredBackground() {
+        guard shouldMaintainBackgroundKeepAlive else { return }
+        endBackgroundGraceTask()
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "com.marg.tripper.keepalive") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.endBackgroundGraceTask()
+            }
+        }
+        applyLocationBackgroundPolicy()
+        configureBackgroundAudioSession(active: true)
+        ensureSilentAudioLoopRunning()
+    }
+
+    private func endBackgroundGraceTask() {
+        if backgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+            backgroundTaskID = .invalid
+        }
     }
 
     public func attach(
@@ -89,23 +182,44 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
     }
 
     public func requestLocationPermissions() {
-        locationManager.requestAlwaysAuthorization()
+        let status = locationManager.authorizationStatus
+        if status == .notDetermined {
+            locationManager.requestAlwaysAuthorization()
+        } else if status == .authorizedWhenInUse {
+            locationManager.requestAlwaysAuthorization()
+        }
         locationManager.startUpdatingLocation()
+        applyLocationBackgroundPolicy()
     }
 
-    /// Keeps iOS background location + voice-prompt audio session alive so H.264 RTP streaming
-    /// and navigation continue uninterrupted when the rider locks the phone in their pocket.
+    /// Keeps iOS background location + silent zero-amplitude audio engine alive so H.264 RTP streaming
+    /// and K1G heartbeats continue indefinitely when the rider locks the phone or switches apps.
     public func setBackgroundStreamingKeepAlive(_ active: Bool) {
-        if active && (dashboard?.screenOffStreamingEnabled ?? true) {
+        isStreamingKeepAliveActive = active
+        applyLocationBackgroundPolicy()
+        if shouldMaintainBackgroundKeepAlive {
+            requestLocationPermissions()
+            configureBackgroundAudioSession(active: true)
+            ensureSilentAudioLoopRunning()
+        } else {
+            stopSilentAudioLoop()
+            configureBackgroundAudioSession(active: false)
+            endBackgroundGraceTask()
+        }
+    }
+
+    private func applyLocationBackgroundPolicy() {
+        let status = locationManager.authorizationStatus
+        let authorized = (status == .authorizedAlways || status == .authorizedWhenInUse)
+        if shouldMaintainBackgroundKeepAlive && authorized {
             locationManager.allowsBackgroundLocationUpdates = true
             locationManager.pausesLocationUpdatesAutomatically = false
             locationManager.showsBackgroundLocationIndicator = true
+            locationManager.distanceFilter = kCLDistanceFilterNone
             locationManager.startUpdatingLocation()
-            configureBackgroundAudioSession(active: true)
-        } else if !isNavigating {
+        } else if !shouldMaintainBackgroundKeepAlive {
             locationManager.allowsBackgroundLocationUpdates = false
             locationManager.showsBackgroundLocationIndicator = false
-            configureBackgroundAudioSession(active: false)
         }
     }
 
@@ -113,7 +227,8 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
         let session = AVAudioSession.sharedInstance()
         do {
             if active {
-                try session.setCategory(.playback, mode: .voicePrompt, options: [.mixWithOthers, .duckOthers])
+                // `.mixWithOthers` without `.duckOthers` keeps Spotify / Apple Music / intercom at full volume.
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
                 try session.setActive(true, options: [])
             } else {
                 try session.setActive(false, options: [.notifyOthersOnDeactivation])
@@ -121,6 +236,45 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
         } catch {
             // Non-fatal on simulator or when another audio session owns exclusivity
         }
+    }
+
+    private func ensureSilentAudioLoopRunning() {
+        if let engine = keepAliveAudioEngine, engine.isRunning, keepAlivePlayerNode?.isPlaying == true {
+            return
+        }
+        stopSilentAudioLoop()
+
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000) else {
+            return
+        }
+        buffer.frameLength = 16_000
+        if let channelData = buffer.floatChannelData?[0] {
+            // Pure silence (0.0) so rider hears zero noise while iOS keeps the `audio` background assertion active.
+            memset(channelData, 0, Int(buffer.frameLength) * MemoryLayout<Float>.size)
+        }
+
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        engine.mainMixerNode.outputVolume = 0.0
+        do {
+            try engine.start()
+            player.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
+            player.play()
+            keepAliveAudioEngine = engine
+            keepAlivePlayerNode = player
+        } catch {
+            // Non-fatal on simulator without audio hardware
+        }
+    }
+
+    private func stopSilentAudioLoop() {
+        keepAlivePlayerNode?.stop()
+        keepAliveAudioEngine?.stop()
+        keepAlivePlayerNode = nil
+        keepAliveAudioEngine = nil
     }
 
     public func startNavigation(to destination: MargSavedDestination) {
@@ -139,10 +293,11 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
         lastRecordedLocation = currentLocation
 
         if dashboard?.screenOffStreamingEnabled == true {
-            locationManager.allowsBackgroundLocationUpdates = true
-            locationManager.pausesLocationUpdatesAutomatically = false
+            applyLocationBackgroundPolicy()
+            configureBackgroundAudioSession(active: true)
+            ensureSilentAudioLoopRunning()
         }
-        locationManager.startUpdatingLocation()
+        requestLocationPermissions()
 
         let origin: MargCoordinate
         if let loc = currentLocation {
@@ -161,7 +316,12 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
         isNavigating = false
         dashboard?.isNavigating = false
         isOffRoute = false
-        locationManager.allowsBackgroundLocationUpdates = false
+        // Preserve background keep-alive if Tripper Dash is still streaming!
+        applyLocationBackgroundPolicy()
+        if !shouldMaintainBackgroundKeepAlive {
+            stopSilentAudioLoop()
+            configureBackgroundAudioSession(active: false)
+        }
 
         finalizeAndSaveRideRecord()
 
@@ -366,6 +526,12 @@ extension NavigationCoordinator: @preconcurrency CLLocationManagerDelegate {
         guard let last = locations.last else { return }
         Task { @MainActor [weak self] in
             self?.processLocationUpdate(last)
+        }
+    }
+
+    public nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        Task { @MainActor [weak self] in
+            self?.applyLocationBackgroundPolicy()
         }
     }
 }

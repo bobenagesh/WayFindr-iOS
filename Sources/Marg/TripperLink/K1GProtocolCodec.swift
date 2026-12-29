@@ -85,7 +85,7 @@ public enum K1GConstants {
     public static let routeCardBurstGapSec: TimeInterval = 0.35
     public static let postZ2WarmupSec: TimeInterval = 0.45
     public static let heartbeatIntervalSec: TimeInterval = 1.0
-    public static let rxSilenceTimeoutSec: TimeInterval = 10.0
+    public static let rxSilenceTimeoutSec: TimeInterval = 20.0
     public static let buttonDebounceSec: TimeInterval = 0.30
 
     public enum SegType: UInt8, Sendable {

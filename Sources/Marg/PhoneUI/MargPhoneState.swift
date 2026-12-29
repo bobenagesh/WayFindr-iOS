@@ -116,30 +116,57 @@ public final class MargDestinationStore: ObservableObject {
         if saved.isEmpty {
             saved = [
                 MargSavedDestination(
+                    name: "Home Garage",
+                    subtitle: "Saved Base",
+                    coordinate: MargCoordinate(latitude: 18.9902, longitude: 73.1277),
+                    preset: .home
+                ),
+                MargSavedDestination(
                     name: "Lonavala Tiger Point",
                     subtitle: "64.2 km • Western Ghats",
-                    coordinate: MargCoordinate(latitude: 18.7186, longitude: 73.3849)
+                    coordinate: MargCoordinate(latitude: 18.7186, longitude: 73.3849),
+                    preset: .favourite
                 ),
                 MargSavedDestination(
                     name: "Tamhini Ghat Viewpoint",
                     subtitle: "58.0 km • Scenic Loop",
-                    coordinate: MargCoordinate(latitude: 18.4508, longitude: 73.4281)
-                ),
-                MargSavedDestination(
-                    name: "Home Garage",
-                    subtitle: "Saved Base",
-                    coordinate: MargCoordinate(latitude: 18.9902, longitude: 73.1277)
+                    coordinate: MargCoordinate(latitude: 18.4508, longitude: 73.4281),
+                    preset: .other
                 )
             ]
             save()
         }
     }
 
-    public func addDestination(name: String, subtitle: String, latitude: Double, longitude: Double) {
+    public func destination(for preset: MargDestinationPreset) -> MargSavedDestination? {
+        saved.first { $0.preset == preset }
+    }
+
+    public func addDestination(
+        name: String,
+        subtitle: String,
+        latitude: Double,
+        longitude: Double,
+        preset: MargDestinationPreset = .other
+    ) {
+        if preset != .other {
+            saved = saved.map { existing in
+                guard existing.preset == preset else { return existing }
+                return MargSavedDestination(
+                    id: existing.id,
+                    name: existing.name,
+                    subtitle: existing.subtitle,
+                    coordinate: existing.coordinate,
+                    preset: .other,
+                    createdAt: existing.createdAt
+                )
+            }
+        }
         let dest = MargSavedDestination(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             subtitle: subtitle.trimmingCharacters(in: .whitespacesAndNewlines),
-            coordinate: MargCoordinate(latitude: latitude, longitude: longitude)
+            coordinate: MargCoordinate(latitude: latitude, longitude: longitude),
+            preset: preset
         )
         saved.insert(dest, at: 0)
         save()
@@ -304,6 +331,78 @@ public final class MargRideHistoryStore: ObservableObject {
         save()
     }
 
+    public func removeRide(_ id: UUID) {
+        rides.removeAll { $0.id == id }
+        save()
+    }
+
+    public func exportRideAsGPX(_ ride: MargRideRecord) -> URL? {
+        let safeTitle = ride.title
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let iso = ISO8601DateFormatter()
+        let startStamp = iso.string(from: ride.startedAt)
+
+        var lines: [String] = [
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+            "<gpx version=\"1.1\" creator=\"Saarathi (Marg)\" xmlns=\"http://www.topografix.com/GPX/1/1\">",
+            "  <metadata><name>\(safeTitle)</name><time>\(startStamp)</time></metadata>",
+            "  <trk>",
+            "    <name>\(safeTitle)</name>",
+            "    <trkseg>"
+        ]
+        for pt in ride.trackPoints {
+            lines.append(String(format: "      <trkpt lat=\"%.6f\" lon=\"%.6f\"/>", pt.latitude, pt.longitude))
+        }
+        lines.append("    </trkseg>")
+        lines.append("  </trk>")
+        lines.append("</gpx>")
+
+        let slug = ride.title
+            .lowercased()
+            .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let token = slug.isEmpty ? String(ride.id.uuidString.prefix(8)) : slug
+        let filename = "saarathi-ride-\(token).gpx"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        do {
+            try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    public func exportAllRidesAsCSV() -> URL? {
+        guard !rides.isEmpty else { return nil }
+        let iso = ISO8601DateFormatter()
+        var rows: [String] = ["Title,StartedAt,DistanceKm,DurationSec,AverageSpeedKmh,MaxSpeedKmh,Active"]
+        for ride in rides {
+            let cleanTitle = ride.title.replacingOccurrences(of: "\"", with: "\"\"")
+            let escapedTitle = "\"\(cleanTitle)\""
+            rows.append(
+                String(
+                    format: "%@,%@,%.2f,%.0f,%.1f,%.1f,%@",
+                    escapedTitle,
+                    iso.string(from: ride.startedAt),
+                    ride.distanceKm,
+                    ride.durationSeconds,
+                    ride.averageSpeedKmh,
+                    ride.maxSpeedKmh,
+                    ride.isActiveRide ? "true" : "false"
+                )
+            )
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("saarathi-rides-export.csv")
+        do {
+            try rows.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
     private func save() {
         if let data = try? JSONEncoder().encode(rides) {
             UserDefaults.standard.set(data, forKey: storageKey)
@@ -335,18 +434,51 @@ public final class MargIdleWallpaperStore: ObservableObject {
     @Published public var customPhotoData: Data? {
         didSet { persistPhotoData() }
     }
+    @Published public var zoom: Double {
+        didSet { UserDefaults.standard.set(zoom, forKey: zoomKey) }
+    }
+    @Published public var offsetX: Double {
+        didSet { UserDefaults.standard.set(offsetX, forKey: offsetXKey) }
+    }
+    @Published public var offsetY: Double {
+        didSet { UserDefaults.standard.set(offsetY, forKey: offsetYKey) }
+    }
+    @Published public var dimOpacity: Double {
+        didSet { UserDefaults.standard.set(dimOpacity, forKey: dimOpacityKey) }
+    }
 
     private let modeKey = "com.marg.idleWallpaper.mode"
+    private let zoomKey = "com.marg.idleWallpaper.zoom"
+    private let offsetXKey = "com.marg.idleWallpaper.offsetX"
+    private let offsetYKey = "com.marg.idleWallpaper.offsetY"
+    private let dimOpacityKey = "com.marg.idleWallpaper.dimOpacity"
     private let photoFilename = "marg_idle_wallpaper.jpg"
 
     public init() {
-        if let raw = UserDefaults.standard.string(forKey: "com.marg.idleWallpaper.mode"),
+        let defaults = UserDefaults.standard
+        if let raw = defaults.string(forKey: "com.marg.idleWallpaper.mode"),
            let parsed = IdleWallpaperMode(rawValue: raw) {
             self.mode = parsed
         } else {
             self.mode = .dynamicRoad
         }
+        let savedZoom = defaults.double(forKey: "com.marg.idleWallpaper.zoom")
+        self.zoom = savedZoom >= 1.0 ? savedZoom : 1.0
+        self.offsetX = defaults.double(forKey: "com.marg.idleWallpaper.offsetX")
+        self.offsetY = defaults.double(forKey: "com.marg.idleWallpaper.offsetY")
+        if defaults.object(forKey: "com.marg.idleWallpaper.dimOpacity") != nil {
+            self.dimOpacity = defaults.double(forKey: "com.marg.idleWallpaper.dimOpacity")
+        } else {
+            self.dimOpacity = 0.30
+        }
         self.customPhotoData = loadPhotoData()
+    }
+
+    public func resetFraming() {
+        zoom = 1.0
+        offsetX = 0.0
+        offsetY = 0.0
+        dimOpacity = 0.30
     }
 
     private var photoURL: URL {

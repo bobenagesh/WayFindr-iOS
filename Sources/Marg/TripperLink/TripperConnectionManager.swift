@@ -32,7 +32,9 @@ public final class TripperConnectionManager: ObservableObject {
     private let monitorQueue = DispatchQueue(label: "com.marg.tripper.wifi.monitor", qos: .utility)
 
     private var connectTask: Task<Void, Never>?
-    private var heartbeatTask: Task<Void, Never>?
+    nonisolated(unsafe) private var heartbeatTimer: DispatchSourceTimer?
+    private let heartbeatQueue = DispatchQueue(label: "com.marg.tripper.heartbeat", qos: .userInitiated)
+    nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
     private var activeSSID: String = ""
     private var pendingModulus: Data?
     private var pendingExponent: Data?
@@ -44,15 +46,60 @@ public final class TripperConnectionManager: ObservableObject {
     private weak var logStore: MargDiagnosticsLogStore?
 
     public init() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
         telemetryStore.onRequireButtonAck = { [weak self] code in
             guard let self else { return }
             self.socket.send(K1GPacketCodec.makeButtonAck(code: code, seq: self.rollingSeq.next()))
         }
+        installLifecycleObservers()
         startWiFiPathMonitoring()
     }
 
     deinit {
+        for obs in lifecycleObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        heartbeatTimer?.cancel()
         pathMonitor.cancel()
+    }
+
+    private func installLifecycleObservers() {
+        let bgObs = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.phase.isConnectedOrStreaming else { return }
+                self.sendImmediateKeepAliveBurst()
+            }
+        }
+        let fgObs = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.phase.isConnectedOrStreaming else { return }
+                self.sendImmediateKeepAliveBurst()
+            }
+        }
+        lifecycleObservers = [bgObs, fgObs]
+    }
+
+    private func sendImmediateKeepAliveBurst() {
+        let batteryPct = UIDevice.current.batteryLevel >= 0 ? Int((UIDevice.current.batteryLevel * 100).rounded()) : 85
+        let charging = (UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full)
+        socket.send(
+            K1GPacketCodec.makeHeartbeat0044(
+                seq: rollingSeq.next(),
+                batteryPercent: batteryPct,
+                gpsOn: dashboard?.gpsAccuracyMeters != nil,
+                isCharging: charging
+            )
+        )
+        socket.send(K1GPacketCodec.makeMetadata0030(seq: rollingSeq.next()))
+        socket.send(K1GPacketCodec.makeProjectionFrame(seq: rollingSeq.next()))
     }
 
     public func attach(
@@ -118,8 +165,8 @@ public final class TripperConnectionManager: ObservableObject {
 
         connectTask?.cancel()
         connectTask = nil
-        heartbeatTask?.cancel()
-        heartbeatTask = nil
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
         onStreamMustStop?()
 
         if wasStreaming {
@@ -265,21 +312,23 @@ public final class TripperConnectionManager: ObservableObject {
     }
 
     private func startHeartbeatAndWatchdog(ssid: String) {
-        heartbeatTask?.cancel()
-        heartbeatTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: UInt64(K1GConstants.heartbeatIntervalSec * 1_000_000_000))
-                guard !Task.isCancelled, let self else { break }
+        heartbeatTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: heartbeatQueue)
+        let intervalMs = Int((K1GConstants.heartbeatIntervalSec * 1000.0).rounded())
+        timer.schedule(deadline: .now() + .milliseconds(intervalMs), repeating: .milliseconds(intervalMs), leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.phase.isConnectedOrStreaming else { return }
 
                 let silence = Date().timeIntervalSince(self.telemetryStore.lastRxTimestamp)
                 if self.telemetryStore.lastRxTimestamp != .distantPast && silence > K1GConstants.rxSilenceTimeoutSec {
-                    self.logStore?.record(category: "WiFi", message: "Dash silent >10s; triggering automatic reconnect to \(ssid).")
+                    self.logStore?.record(category: "WiFi", message: "Dash silent >\(Int(K1GConstants.rxSilenceTimeoutSec))s; triggering automatic reconnect to \(ssid).")
                     if self.autoReconnectEnabled {
                         self.connectToConfirmedVehicle(ssid: ssid)
                     } else {
                         self.disconnect(manual: true)
                     }
-                    break
+                    return
                 }
 
                 let batteryPct = UIDevice.current.batteryLevel >= 0 ? Int((UIDevice.current.batteryLevel * 100).rounded()) : 85
@@ -296,6 +345,8 @@ public final class TripperConnectionManager: ObservableObject {
                 self.mirrorTelemetryToDashboard()
             }
         }
+        heartbeatTimer = timer
+        timer.resume()
     }
 
     private func handleInboundDatagram(_ data: Data) {
@@ -347,7 +398,8 @@ public final class TripperConnectionManager: ObservableObject {
         } else {
             config = NEHotspotConfiguration(ssid: ssid, passphrase: K1GConstants.defaultWiFiPassphrase, isWEP: false)
         }
-        config.joinOnce = true
+        // CRITICAL: joinOnce = false prevents iOS from dropping RE_MCM5_* Wi-Fi when the phone is locked or minimized.
+        config.joinOnce = false
         do {
             try await NEHotspotConfigurationManager.shared.apply(config)
             logStore?.record(category: "WiFi", message: "Joined \(ssid) via NEHotspotConfigurationManager.")

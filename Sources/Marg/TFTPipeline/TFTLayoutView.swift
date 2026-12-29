@@ -81,6 +81,10 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
     public var recommendedPSI: Double
     public var idleWallpaperMode: IdleWallpaperMode
     public var idleWallpaperCGImage: CGImage?
+    public var wallpaperZoom: Double
+    public var wallpaperOffsetX: Double
+    public var wallpaperOffsetY: Double
+    public var wallpaperDimOpacity: Double
     public var isLightTheme: Bool
     public var navigationMarker: MargNavigationMarkerStyle
     public var mapProvider: MargMapProviderOption
@@ -109,6 +113,10 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
         recommendedPSI: Double = 32.0,
         idleWallpaperMode: IdleWallpaperMode = .dynamicRoad,
         idleWallpaperCGImage: CGImage? = nil,
+        wallpaperZoom: Double = 1.15,
+        wallpaperOffsetX: Double = 0.0,
+        wallpaperOffsetY: Double = 0.0,
+        wallpaperDimOpacity: Double = 0.32,
         isLightTheme: Bool = false,
         navigationMarker: MargNavigationMarkerStyle = .himalayan450,
         mapProvider: MargMapProviderOption = .osm,
@@ -136,6 +144,10 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
         self.recommendedPSI = recommendedPSI
         self.idleWallpaperMode = idleWallpaperMode
         self.idleWallpaperCGImage = idleWallpaperCGImage
+        self.wallpaperZoom = wallpaperZoom
+        self.wallpaperOffsetX = wallpaperOffsetX
+        self.wallpaperOffsetY = wallpaperOffsetY
+        self.wallpaperDimOpacity = wallpaperDimOpacity
         self.isLightTheme = isLightTheme
         self.navigationMarker = navigationMarker
         self.mapProvider = mapProvider

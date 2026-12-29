@@ -301,11 +301,30 @@ public struct MargCoordinate: Equatable, Codable, Sendable {
     }
 }
 
+public enum MargDestinationPreset: String, CaseIterable, Codable, Sendable, Identifiable {
+    case home = "Home"
+    case work = "Work"
+    case favourite = "Favourite"
+    case other = "Saved"
+
+    public var id: String { rawValue }
+
+    public var sfSymbol: String {
+        switch self {
+        case .home: return "house.fill"
+        case .work: return "briefcase.fill"
+        case .favourite: return "star.fill"
+        case .other: return "mappin.circle.fill"
+        }
+    }
+}
+
 public struct MargSavedDestination: Identifiable, Equatable, Codable, Sendable {
     public let id: UUID
     public var name: String
     public var subtitle: String
     public var coordinate: MargCoordinate
+    public var preset: MargDestinationPreset
     public var createdAt: Date
 
     public init(
@@ -313,13 +332,29 @@ public struct MargSavedDestination: Identifiable, Equatable, Codable, Sendable {
         name: String,
         subtitle: String = "",
         coordinate: MargCoordinate,
+        preset: MargDestinationPreset = .other,
         createdAt: Date = Date()
     ) {
         self.id = id
         self.name = name
         self.subtitle = subtitle
         self.coordinate = coordinate
+        self.preset = preset
         self.createdAt = createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, subtitle, coordinate, preset, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        subtitle = try c.decode(String.self, forKey: .subtitle)
+        coordinate = try c.decode(MargCoordinate.self, forKey: .coordinate)
+        preset = try c.decodeIfPresent(MargDestinationPreset.self, forKey: .preset) ?? .other
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
     }
 }
 
