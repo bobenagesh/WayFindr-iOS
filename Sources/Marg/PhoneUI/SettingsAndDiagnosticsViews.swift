@@ -18,6 +18,7 @@ public struct SettingsView: View {
     @ObservedObject private var appearance: MargAppearanceSettings
     @ObservedObject private var vehicleStore: MargVehicleStore
     @ObservedObject private var dashboard: MargDashboardState
+    @ObservedObject private var tpmsProvider: BoschBLETPMSProvider
     @Environment(\.dismiss) private var dismiss
 
     @State private var isAddVehiclePresented = false
@@ -30,6 +31,7 @@ public struct SettingsView: View {
         self.appearance = container.appearance
         self.vehicleStore = container.vehicleStore
         self.dashboard = container.dashboard
+        self.tpmsProvider = container.tpmsProvider
     }
 
     public var body: some View {
@@ -157,6 +159,64 @@ public struct SettingsView: View {
                     }
                     Toggle("Continue Streaming When Screen Is Off", isOn: $dashboard.screenOffStreamingEnabled)
                     LabeledContent("Active Map Engine", value: appearance.mapProvider.displayTitle)
+                }
+
+                // Direct BLE TPMS Sensors (Learn Mode — iOS sandboxing blocks reading Bosch app)
+                Section("Bosch / BLE TPMS Sensors") {
+                    Text("iOS does not allow reading data from the Bosch app. Saarathi reads live tire pressure directly from your bike's BLE TPMS valve broadcasts.")
+                        .font(MargTypography.poppins(11, weight: .regular))
+                        .foregroundStyle(.secondary)
+
+                    HStack {
+                        Label("Front Tire", systemImage: "gauge.with.dots.needle.33percent")
+                            .font(MargTypography.poppins(13, weight: .semibold))
+                        Spacer()
+                        Text(tpmsProvider.frontReading.map { String(format: "%.1f PSI • %d°C", $0.pressurePSI, Int($0.temperatureC.rounded())) } ?? "Waiting BLE...")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Label("Rear Tire", systemImage: "gauge.with.dots.needle.67percent")
+                            .font(MargTypography.poppins(13, weight: .semibold))
+                        Spacer()
+                        Text(tpmsProvider.rearReading.map { String(format: "%.1f PSI • %d°C", $0.pressurePSI, Int($0.temperatureC.rounded())) } ?? "Waiting BLE...")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !tpmsProvider.discoveredCandidates.isEmpty {
+                        ForEach(tpmsProvider.discoveredCandidates, id: \.sensorHexID) { cand in
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("BLE \(cand.sensorHexID)")
+                                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                    Text(String(format: "%.1f PSI • %d°C • RSSI %d", cand.pressurePSI, Int(cand.temperatureC.rounded()), cand.rssi))
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Front") {
+                                    container.pairTPMSSensor(hexID: cand.sensorHexID, to: .front)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.mini)
+                                Button("Rear") {
+                                    container.pairTPMSSensor(hexID: cand.sensorHexID, to: .rear)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+                    }
+
+                    Button {
+                        container.tpmsProvider.startPassiveScanning()
+                        container.diagnosticsLog.record(category: "TPMS", message: "Restarted passive BLE 0xFF TPMS scan.")
+                    } label: {
+                        Label("Scan for BLE TPMS Sensors", systemImage: "dot.radiowaves.left.and.right")
+                            .font(MargTypography.poppins(13, weight: .semibold))
+                            .foregroundStyle(MargPalette.actionBlue)
+                    }
                 }
 
                 // Hardware Safety Summary

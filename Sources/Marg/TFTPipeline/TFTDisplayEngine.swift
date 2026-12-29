@@ -423,22 +423,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             drawText("\(limit)", in: CGRect(x: badgeRect.minX, y: badgeRect.minY + 8, width: badgeRect.width, height: 18), font: MargTypography.uiPoppins(12, weight: .bold), color: .black, alignment: .center)
         }
 
-        // 3. Road Hazard Alert Pill (Speed Camera / Speed Bump / Traffic)
-        if let hazard = nav.activeRoadAlert {
-            let alertRect = CGRect(x: 138, y: 92, width: 250, height: 24)
-            let bgColor: UIColor
-            let fgColor: UIColor
-            let prefix: String
-            switch hazard.kind {
-            case .speedCamera: bgColor = UIColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 0.95); fgColor = .white; prefix = "CAM"
-            case .speedBump: bgColor = UIColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 0.95); fgColor = .black; prefix = "BUMP"
-            case .traffic: bgColor = UIColor(red: 0.92, green: 0.35, blue: 0.05, alpha: 0.95); fgColor = .white; prefix = "TRAFFIC"
-            }
-            fillRoundedRect(ctx, rect: alertRect, radius: 12, color: bgColor)
-            drawText("\(prefix) \(hazard.distanceMeters)m • \(hazard.label)", in: alertRect.offsetBy(dx: 0, dy: 4), font: MargTypography.uiPoppins(10, weight: .bold), color: fgColor, alignment: .center)
-        }
-
-        // 4. Switchable Rider Marker (Himalayan 450 PNG sprite or Classic Navigation Arrow)
+        // 3. Switchable Rider Marker (Himalayan 450 PNG sprite or Classic Navigation Arrow)
         let markerCenterY: CGFloat = 206
         if snapshot.navigationMarker == .himalayan450, let bikeCG = himalayanMarkerImage {
             let bikeH: CGFloat = 68
@@ -461,11 +446,32 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             ctx.restoreGState()
         }
 
-        // 5. Compact ETA Pill right above the OEM Golden Line
+        // 4. Compact ETA Pill right above the OEM Golden Line
         let etaRect = CGRect(x: 146, y: fullRect.maxY - 32, width: 234, height: 22)
-        fillRoundedRect(ctx, rect: etaRect, radius: 11, color: UIColor.black.withAlphaComponent(0.72))
+        fillRoundedRect(ctx, rect: etaRect, radius: 11, color: UIColor.black.withAlphaComponent(0.76))
         let footer = String(format: "%.1f km • ETA %@ • %d min", nav.remainingDistanceKm, nav.etaText, nav.durationRemainingMin)
         drawText(footer, in: etaRect.offsetBy(dx: 0, dy: 4), font: MargTypography.uiPoppins(11, weight: .semibold), color: .white, alignment: .center)
+
+        // 5. TOPMOST LAYER: Road Hazard Alert Pill (Speed Camera / Speed Bump / Traffic)
+        // Drawn LAST so the navigation map, route polyline, and rider marker NEVER overlap it.
+        if let hazard = nav.activeRoadAlert {
+            let alertRect = CGRect(x: 132, y: 90, width: 262, height: 28)
+            let bgColor: UIColor
+            let fgColor: UIColor
+            let prefix: String
+            switch hazard.kind {
+            case .speedCamera: bgColor = UIColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 1.0); fgColor = .white; prefix = "CAM"
+            case .speedBump: bgColor = UIColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 1.0); fgColor = .black; prefix = "BUMP"
+            case .traffic: bgColor = UIColor(red: 0.92, green: 0.35, blue: 0.05, alpha: 1.0); fgColor = .white; prefix = "TRAFFIC"
+            }
+            fillRoundedRect(ctx, rect: alertRect.insetBy(dx: -2, dy: -2), radius: 15, color: UIColor.black.withAlphaComponent(0.85))
+            fillRoundedRect(ctx, rect: alertRect, radius: 14, color: bgColor)
+            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.45).cgColor)
+            ctx.setLineWidth(1.2)
+            ctx.addPath(UIBezierPath(roundedRect: alertRect, cornerRadius: 14).cgPath)
+            ctx.strokePath()
+            drawText("\(prefix) \(hazard.distanceMeters)m • \(hazard.label)", in: alertRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(10.5, weight: .bold), color: fgColor, alignment: .center)
+        }
     }
 
     // MARK: 1b. Idle Dash Wallpaper (Clean Photo / Road — Zero Duplicate Speed)

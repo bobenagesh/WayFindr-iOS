@@ -261,6 +261,16 @@ public final class MargVehicleStore: ObservableObject {
         save()
     }
 
+    public func updateTPMSSensor(for vehicleID: UUID, wheelIsFront: Bool, hexID: String) {
+        guard let idx = vehicles.firstIndex(where: { $0.id == vehicleID }) else { return }
+        if wheelIsFront {
+            vehicles[idx].frontTPMSSensorHexID = hexID.uppercased()
+        } else {
+            vehicles[idx].rearTPMSSensorHexID = hexID.uppercased()
+        }
+        save()
+    }
+
     private func save() {
         if let encoded = try? JSONEncoder().encode(vehicles) {
             UserDefaults.standard.set(encoded, forKey: vehiclesKey)

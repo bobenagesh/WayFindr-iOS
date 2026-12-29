@@ -89,11 +89,24 @@ public final class AppContainer {
 
         if let active = vehicleStore.activeVehicle {
             tpmsProvider.recommendedPSI = active.recommendedFrontPSI
+            if let fHex = active.frontTPMSSensorHexID { tpmsProvider.pairSensor(hexID: fHex, to: .front) }
+            if let rHex = active.rearTPMSSensorHexID { tpmsProvider.pairSensor(hexID: rHex, to: .rear) }
             diagnosticsLog.record(
                 category: "Vehicles",
                 message: "Active saved vehicle: \(active.name) (\(active.confirmedSSID), rec \(Int(active.recommendedFrontPSI)) PSI)."
             )
         }
+        // Start passive CoreBluetooth 0xFF BLE TPMS scanning automatically (iOS sandboxes the Bosch app)
+        tpmsProvider.startPassiveScanning()
+    }
+
+    public func pairTPMSSensor(hexID: String, to wheel: TireWheel) {
+        tpmsProvider.pairSensor(hexID: hexID, to: wheel)
+        if let activeID = vehicleStore.activeVehicle?.id {
+            vehicleStore.updateTPMSSensor(for: activeID, wheelIsFront: wheel == .front, hexID: hexID)
+        }
+        diagnosticsLog.record(category: "TPMS", message: "Paired BLE TPMS sensor \(hexID) to \(wheel.rawValue) wheel.")
+        pushTFTSnapshot()
     }
 
     private func wireStage4Sensors() {
