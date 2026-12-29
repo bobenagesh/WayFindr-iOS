@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic iOS Sideload .ipa Security & Integrity Gate for WayFindr iOS.
+"""Deterministic iOS Sideload .ipa Security & Integrity Gate for Marg (Saarathi) iOS.
 
 Fails CI if:
   1. Payload/<App>.app/Info.plist is missing, contains zip-slip paths, or has a
@@ -269,7 +269,7 @@ def main() -> int:
     parser.add_argument("--apps-json", default=pathlib.Path("apps.json"), type=pathlib.Path, help="Path to apps.json.")
     parser.add_argument(
         "--entitlements",
-        default=pathlib.Path("Resources/WayFindr-Sideload.entitlements"),
+        default=pathlib.Path("Resources/Marg-Sideload.entitlements"),
         type=pathlib.Path,
         help="Path to sideload entitlements plist.",
     )

@@ -1,0 +1,231 @@
+//
+//  PhoneMediaBridge.swift
+//  Marg (Saarathi — Royal Enfield Tripper Dash & Apple CarPlay Companion)
+//
+//  Stage 4: Music (Title, Album, Artist + Album-Art Projection) & CallKit Bridge
+//  - Simulator-safe MediaPlayer wrapper (#if !targetEnvironment(simulator))
+//  - CallKit CXCallObserver + Answer (Joystick Up) / Reject-End (Joystick Down)
+//
+
+import CallKit
+import Combine
+import Foundation
+import MediaPlayer
+import UIKit
+
+public struct MargMediaTrack: Equatable, Sendable {
+    public var title: String
+    public var album: String
+    public var artist: String
+    public var isPlaying: Bool
+
+    public init(title: String = "", album: String = "", artist: String = "", isPlaying: Bool = false) {
+        self.title = title
+        self.album = album
+        self.artist = artist
+        self.isPlaying = isPlaying
+    }
+}
+
+public enum MargCallStatus: Equatable, Sendable {
+    case idle
+    case incoming(callerName: String, callerNumber: String, uuid: UUID)
+    case active(callerName: String, callerNumber: String, uuid: UUID)
+
+    public var isVisible: Bool {
+        if case .idle = self { return false }
+        return true
+    }
+
+    public var k1gCode: K1GConstants.CallStateCode {
+        switch self {
+        case .idle: return .none
+        case .incoming: return .incoming
+        case .active: return .active
+        }
+    }
+}
+
+private final class MargCallObserverProxy: NSObject, CXCallObserverDelegate, @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.marg.phone.calls", qos: .userInitiated)
+    private let observer = CXCallObserver()
+    private let onUpdate: @Sendable (MargCallStatus) -> Void
+
+    init(onUpdate: @escaping @Sendable (MargCallStatus) -> Void) {
+        self.onUpdate = onUpdate
+        super.init()
+        observer.setDelegate(self, queue: queue)
+    }
+
+    func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+        if call.hasEnded {
+            onUpdate(.idle)
+        } else if call.hasConnected {
+            onUpdate(.active(callerName: "Active Call", callerNumber: "", uuid: call.uuid))
+        } else if !call.isOutgoing {
+            onUpdate(.incoming(callerName: "Incoming Call", callerNumber: "Phone", uuid: call.uuid))
+        } else {
+            onUpdate(.active(callerName: "Calling...", callerNumber: "", uuid: call.uuid))
+        }
+    }
+}
+
+@MainActor
+public final class PhoneMediaBridge: ObservableObject {
+    @Published public private(set) var currentTrack = MargMediaTrack()
+    @Published public private(set) var albumArtwork: UIImage?
+    @Published public private(set) var callStatus: MargCallStatus = .idle
+    @Published public private(set) var missedCallsCount: Int = 0
+
+    public var onTrackChanged: ((MargMediaTrack) -> Void)?
+    public var onCallStatusChanged: ((MargCallStatus) -> Void)?
+
+    #if !targetEnvironment(simulator)
+    private let player = MPMusicPlayerController.systemMusicPlayer
+    #endif
+    private let callController = CXCallController()
+    private var callProxy: MargCallObserverProxy?
+    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+
+    private let demoTracks: [MargMediaTrack] = [
+        MargMediaTrack(title: "Himalayan Highway", album: "Ladakh Sessions", artist: "Sherpa Collective", isPlaying: false),
+        MargMediaTrack(title: "Tamhini Monsoon", album: "Coast to Crest", artist: "Western Ghats FM", isPlaying: true),
+        MargMediaTrack(title: "Khardung La Dawn", album: "High Altitude", artist: "Open Road Radio", isPlaying: true)
+    ]
+    private var demoIndex: Int = 0
+
+    public init() {
+        setupMusicObservers()
+        setupCallObserver()
+    }
+
+    deinit {
+        for obs in observers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    public func togglePlayPause() {
+        #if targetEnvironment(simulator)
+        currentTrack.isPlaying.toggle()
+        onTrackChanged?(currentTrack)
+        #else
+        if player.playbackState == .playing {
+            player.pause()
+        } else {
+            player.play()
+        }
+        refreshNowPlaying()
+        #endif
+    }
+
+    public func nextTrack() {
+        #if targetEnvironment(simulator)
+        demoIndex = (demoIndex + 1) % demoTracks.count
+        currentTrack = demoTracks[demoIndex]
+        currentTrack.isPlaying = true
+        onTrackChanged?(currentTrack)
+        #else
+        player.skipToNextItem()
+        refreshNowPlaying()
+        #endif
+    }
+
+    public func previousTrack() {
+        #if targetEnvironment(simulator)
+        demoIndex = (demoIndex - 1 + demoTracks.count) % demoTracks.count
+        currentTrack = demoTracks[demoIndex]
+        currentTrack.isPlaying = true
+        onTrackChanged?(currentTrack)
+        #else
+        player.skipToPreviousItem()
+        refreshNowPlaying()
+        #endif
+    }
+
+    /// Triggered by 5-Way Joystick UP when a call is incoming.
+    public func answerIncomingCall() {
+        guard case .incoming(let name, let number, let uuid) = callStatus else { return }
+        let tx = CXTransaction(action: CXAnswerCallAction(call: uuid))
+        callController.request(tx) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.callStatus = .active(callerName: name, callerNumber: number, uuid: uuid)
+                self.onCallStatusChanged?(self.callStatus)
+            }
+        }
+    }
+
+    /// Triggered by 5-Way Joystick DOWN when a call is incoming or active.
+    public func rejectOrEndCall() {
+        let uuid: UUID?
+        switch callStatus {
+        case .incoming(_, _, let id), .active(_, _, let id): uuid = id
+        case .idle: uuid = nil
+        }
+        guard let uuid else { return }
+        let tx = CXTransaction(action: CXEndCallAction(call: uuid))
+        callController.request(tx) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.callStatus = .idle
+                self.onCallStatusChanged?(.idle)
+            }
+        }
+    }
+
+    private func setupMusicObservers() {
+        #if targetEnvironment(simulator)
+        currentTrack = demoTracks[0]
+        #else
+        player.beginGeneratingPlaybackNotifications()
+        refreshNowPlaying()
+
+        let itemObs = NotificationCenter.default.addObserver(
+            forName: .MPMusicPlayerControllerNowPlayingItemDidChange,
+            object: player,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshNowPlaying() }
+        }
+        let stateObs = NotificationCenter.default.addObserver(
+            forName: .MPMusicPlayerControllerPlaybackStateDidChange,
+            object: player,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshNowPlaying() }
+        }
+        observers = [itemObs, stateObs]
+        #endif
+    }
+
+    private func refreshNowPlaying() {
+        #if !targetEnvironment(simulator)
+        let item = player.nowPlayingItem
+        let next = MargMediaTrack(
+            title: item?.title ?? "",
+            album: item?.albumTitle ?? "",
+            artist: item?.artist ?? "",
+            isPlaying: player.playbackState == .playing
+        )
+        albumArtwork = item?.artwork?.image(at: CGSize(width: 140, height: 140))
+        if next != currentTrack {
+            currentTrack = next
+            onTrackChanged?(next)
+        }
+        #endif
+    }
+
+    private func setupCallObserver() {
+        callProxy = MargCallObserverProxy { [weak self] status in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if case .incoming = self.callStatus, case .idle = status {
+                    self.missedCallsCount += 1
+                }
+                self.callStatus = status
+                self.onCallStatusChanged?(status)
+            }
+        }
+    }
+}

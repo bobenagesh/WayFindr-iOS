@@ -35,7 +35,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-sideload-spm-
 
-      - name: Install XcodeGen & Generate WayFindr.xcodeproj
+      - name: Install XcodeGen & Generate Marg.xcodeproj
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -45,7 +45,7 @@ jobs:
           fi
           xcodegen generate --spec project.yml
 
-      - name: Build Unsigned WayFindr.app (Zero Signing Secrets)
+      - name: Build Unsigned Marg.app (Zero Signing Secrets)
         run: |
           EXTRA_SPM_FLAGS=""
           if [ -f "Package.resolved" ]; then
@@ -53,37 +53,37 @@ jobs:
           fi
 
           xcodebuild build \
-            -project WayFindr.xcodeproj \
-            -scheme WayFindr \
+            -project Marg.xcodeproj \
+            -scheme Marg \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/DerivedData \
             -clonedSourcePackagesDirPath build/SourcePackages \
             $EXTRA_SPM_FLAGS \
-            CODE_SIGN_ENTITLEMENTS="Resources/WayFindr-Sideload.entitlements" \
+            CODE_SIGN_ENTITLEMENTS="Resources/Marg-Sideload.entitlements" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM=""
 
-      - name: Package WayFindr-unsigned.ipa
+      - name: Package Marg-unsigned.ipa
         run: |
-          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'WayFindr.app' -print -quit)"
+          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'Marg.app' -print -quit)"
           if [ -z "$APP_PATH" ]; then
-            echo "Error: WayFindr.app not found." >&2
+            echo "Error: Marg.app not found." >&2
             exit 1
           fi
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
-          (cd build/ipa && zip -qry "../WayFindr-unsigned.ipa" Payload)
-          ls -lh build/WayFindr-unsigned.ipa
+          (cd build/ipa && zip -qry "../Marg-unsigned.ipa" Payload)
+          ls -lh build/Marg-unsigned.ipa
 
       - name: Run Deterministic IPA Integrity & Privacy Gate
         run: |
           python3 scripts/verify-ipa-integrity.py \
-            --ipa build/WayFindr-unsigned.ipa \
+            --ipa build/Marg-unsigned.ipa \
             --apps-json apps.json \
-            --entitlements Resources/WayFindr-Sideload.entitlements \
+            --entitlements Resources/Marg-Sideload.entitlements \
             --repo-root . \
             --json-out build/ipa-integrity-report.json
 
@@ -117,7 +117,7 @@ jobs:
           CHANGED_FILES="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
           echo "Changed files:"
           echo "$CHANGED_FILES"
-          if echo "$CHANGED_FILES" | grep -Eq '(Info\.plist$|\.entitlements$|^\.github/workflows/|^apps\.json$|^scripts/|Step2Mapping|Step3Hardware|Step8TripperDash|OpenStreetMap)'; then
+          if echo "$CHANGED_FILES" | grep -Eq '(Info\.plist$|\.entitlements$|^\.github/workflows/|^apps\.json$|^scripts/|TripperLink|Sensors|TFTPipeline|CarPlay|Navigation)'; then
             echo "security_sensitive=true" >> "$GITHUB_OUTPUT"
           else
             echo "security_sensitive=false" >> "$GITHUB_OUTPUT"

@@ -1,4 +1,4 @@
-name: Build WayFindr iOS (.ipa)
+name: Build Marg (Saarathi) iOS (.ipa)
 
 # Manual backup workflow only — automatic pushes to `main` are built on Codemagic M2 (`codemagic.yaml`).
 on:
@@ -47,8 +47,8 @@ jobs:
 
           for plist_path in [
               "Resources/Info.plist",
-              "Resources/WayFindr.entitlements",
-              "Resources/WayFindr-Sideload.entitlements",
+              "Resources/Marg-AppStore.entitlements",
+              "Resources/Marg-Sideload.entitlements",
           ]:
               with open(plist_path, "rb") as f:
                   plistlib.load(f)
@@ -62,8 +62,8 @@ jobs:
                   json.load(f)
               print(f"JSON OK: {json_path}")
 
-          sources = sorted(pathlib.Path("Sources").glob("*.swift"))
-          assert len(sources) >= 6, f"Expected >=6 Swift source files, found {len(sources)}"
+          sources = sorted(pathlib.Path("Sources/Marg").rglob("*.swift"))
+          assert len(sources) >= 20, f"Expected >=20 Swift source files, found {len(sources)}"
           print(f"SWIFT SOURCES OK: {len(sources)} files")
           PY
 
@@ -105,26 +105,26 @@ jobs:
           fi
           xcodegen --version
 
-      - name: Generate WayFindr.xcodeproj
+      - name: Generate Marg.xcodeproj
         run: |
           xcodegen generate --spec project.yml
           grep -q "NSLocationWhenInUseUsageDescription" Resources/Info.plist
           echo "Verified Resources/Info.plist preserved intact after xcodegen."
 
-      - name: Build WayFindr.app (Release, Unsigned iOS arm64)
+      - name: Build Marg.app (Release, Unsigned iOS arm64)
         env:
           INCLUDE_CARPLAY: ${{ inputs.include_carplay_entitlement == true }}
         run: |
           if [ "$INCLUDE_CARPLAY" = "true" ]; then
-            ENTITLEMENTS_PATH="Resources/WayFindr.entitlements"
+            ENTITLEMENTS_PATH="Resources/Marg-AppStore.entitlements"
           else
-            ENTITLEMENTS_PATH="Resources/WayFindr-Sideload.entitlements"
+            ENTITLEMENTS_PATH="Resources/Marg-Sideload.entitlements"
           fi
           echo "Using entitlements: $ENTITLEMENTS_PATH"
 
           xcodebuild build \
-            -project WayFindr.xcodeproj \
-            -scheme WayFindr \
+            -project Marg.xcodeproj \
+            -scheme Marg \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/DerivedData \
@@ -135,32 +135,32 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM=""
 
-      - name: Package WayFindr-unsigned.ipa
+      - name: Package Marg-unsigned.ipa
         run: |
-          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'WayFindr.app' -print -quit)"
+          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'Marg.app' -print -quit)"
           if [ -z "$APP_PATH" ]; then
-            echo "Error: WayFindr.app not found in Release-iphoneos build output."
+            echo "Error: Marg.app not found in Release-iphoneos build output."
             exit 1
           fi
 
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
-          (cd build/ipa && zip -qry "../WayFindr-unsigned.ipa" Payload)
-          ls -lh build/WayFindr-unsigned.ipa
+          (cd build/ipa && zip -qry "../Marg-unsigned.ipa" Payload)
+          ls -lh build/Marg-unsigned.ipa
 
-      - name: Upload WayFindr-unsigned.ipa artifact (Real iPhone / iloader)
+      - name: Upload Marg-unsigned.ipa artifact (Real iPhone / iloader)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: WayFindr-unsigned-ipa
-          path: build/WayFindr-unsigned.ipa
+          name: Marg-unsigned-ipa
+          path: build/Marg-unsigned.ipa
           retention-days: 30
           if-no-files-found: error
 
-      - name: Build WayFindr.app (iOS Simulator — Appetize.io / Cloud Simulators)
+      - name: Build Marg.app (iOS Simulator)
         run: |
           xcodebuild build \
-            -project WayFindr.xcodeproj \
-            -scheme WayFindr \
+            -project Marg.xcodeproj \
+            -scheme Marg \
             -configuration Debug \
             -sdk iphonesimulator \
             -destination "generic/platform=iOS Simulator" \
@@ -173,33 +173,32 @@ jobs:
             CODE_SIGN_IDENTITY="-" \
             DEVELOPMENT_TEAM=""
 
-      - name: Ad-Hoc Sign & Verify Simulator WayFindr.app
+      - name: Ad-Hoc Sign & Verify Simulator Marg.app
         run: |
-          SIM_APP="$(find build/DerivedDataSim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'WayFindr.app' -print -quit)"
+          SIM_APP="$(find build/DerivedDataSim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'Marg.app' -print -quit)"
           if [ -z "$SIM_APP" ]; then
-            echo "Error: Simulator WayFindr.app not found."
+            echo "Error: Simulator Marg.app not found."
             exit 1
           fi
 
-          # Ensure embedded frameworks (MapLibre) and executable carry valid ad-hoc signatures for arm64/x86_64 simulator
           codesign --force --deep --sign - "$SIM_APP"
           codesign --verify --deep --strict --verbose=2 "$SIM_APP"
-          lipo -info "$SIM_APP/WayFindr"
-          otool -L "$SIM_APP/WayFindr"
+          lipo -info "$SIM_APP/Marg"
+          otool -L "$SIM_APP/Marg"
           ls -la "$SIM_APP/Frameworks" || true
 
-      - name: Package Simulator WayFindr.app for Appetize.io
+      - name: Package Simulator Marg.app
         run: |
-          SIM_APP="$(find build/DerivedDataSim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'WayFindr.app' -print -quit)"
+          SIM_APP="$(find build/DerivedDataSim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'Marg.app' -print -quit)"
           mkdir -p build/simulator-bundle
           cp -R "$SIM_APP" build/simulator-bundle/
-          (cd build/simulator-bundle && zip -qry "../WayFindr-simulator.app.zip" WayFindr.app)
-          ls -lh build/WayFindr-simulator.app.zip
+          (cd build/simulator-bundle && zip -qry "../Marg-simulator.app.zip" Marg.app)
+          ls -lh build/Marg-simulator.app.zip
 
-      - name: Upload WayFindr-simulator-app artifact (Manual Appetize.io fallback)
+      - name: Upload Marg-simulator-app artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: WayFindr-simulator-app
+          name: Marg-simulator-app
           path: build/simulator-bundle
           retention-days: 30
           if-no-files-found: error
@@ -229,9 +228,9 @@ jobs:
 
           RESPONSE="$(curl --fail --silent --show-error -X POST "$UPLOAD_URL" \
             -H "X-API-KEY: ${APPETIZE_API_TOKEN}" \
-            -F "file=@build/WayFindr-simulator.app.zip" \
+            -F "file=@build/Marg-simulator.app.zip" \
             -F "platform=ios" \
-            -F "note=WayFindr iOS (${SHORT_SHA:0:7})")"
+            -F "note=Marg iOS (${SHORT_SHA:0:7})")"
 
           export APPETIZE_RESPONSE="$RESPONSE"
           python3 - <<'PY'

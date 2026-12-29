@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>$(DEVELOPMENT_LANGUAGE)</string>
     <key>CFBundleDisplayName</key>
-    <string>WayFindr</string>
+    <string>Saarathi</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -23,40 +23,55 @@
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UILaunchScreen</key>
-    <dict/>
+    <dict>
+        <key>UIColorName</key>
+        <string></string>
+    </dict>
     <key>UIRequiresFullScreen</key>
     <false/>
     <key>UISupportedInterfaceOrientations</key>
     <array>
+        <string>UIInterfaceOrientationPortrait</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
         <string>UIInterfaceOrientationLandscapeLeft</string>
-        <string>UIInterfaceOrientationPortrait</string>
+    </array>
+    <key>UIAppFonts</key>
+    <array>
+        <string>Poppins-Regular.ttf</string>
+        <string>Poppins-Medium.ttf</string>
+        <string>Poppins-SemiBold.ttf</string>
+        <string>Poppins-Bold.ttf</string>
+        <string>Poppins-ExtraBold.ttf</string>
     </array>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>WayFindr uses your location for turn-by-turn motorcycle navigation, speed tracking, and offline mountain-corridor maps.</string>
+    <string>Saarathi uses your location for OSRM turn-by-turn motorcycle navigation, GPS health, speed tracking, and ride history.</string>
     <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-    <string>WayFindr uses background location to maintain continuous turn-by-turn navigation on your motorcycle cockpit and Apple CarPlay.</string>
+    <string>Saarathi uses background location to keep streaming turn-by-turn navigation to your Royal Enfield Tripper Dash and Apple CarPlay while the phone screen is off.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>WayFindr uses Bluetooth to passively read Bosch TPMS tire pressure broadcasts and connect to read-only BLE OBD-II ELM327 adapters.</string>
+    <string>Saarathi uses Bluetooth to passively read Bosch TPMS tire pressure broadcasts and connect to read-only BLE OBD-II ELM327 adapters.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>WayFindr connects over local Wi-Fi (192.168.1.1 UDP 2000/2002/5000) to the Royal Enfield Tripper Dash TFT unit and optionally to fallback Wi-Fi ELM327 OBD-II adapters.</string>
+    <string>Saarathi connects over local Wi-Fi (192.168.1.1 UDP 2000/2002/5000) to the Royal Enfield Tripper Dash TFT unit and optionally to fallback Wi-Fi ELM327 OBD-II adapters.</string>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>WayFindr lets you select photos from your library for fixed or rotating round-glass cockpit wallpapers.</string>
+    <string>Saarathi lets you choose photos from your library for idle Royal Enfield Tripper Dash wallpapers.</string>
     <key>NSAppleMusicUsageDescription</key>
-    <string>WayFindr displays the currently playing song and artist on your motorcycle dash with handlebar playback controls.</string>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>WayFindr uses your microphone for hands-free Siri and Gemini voice assistant triggers.</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>WayFindr uses speech recognition for hands-free motorcycle voice commands.</string>
-    <key>LSApplicationQueriesSchemes</key>
-    <array>
-        <string>googlegemini</string>
-        <string>shortcuts</string>
-    </array>
+    <string>Saarathi forwards active song title, album, artist, and album art to your Tripper Dash with handlebar playback controls.</string>
     <key>UIBackgroundModes</key>
     <array>
         <string>location</string>
+        <string>audio</string>
         <string>bluetooth-central</string>
+    </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.marg.ios.share</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>marg</string>
+                <string>saarathi</string>
+            </array>
+        </dict>
     </array>
     <key>UIApplicationSceneManifest</key>
     <dict>
@@ -77,58 +92,12 @@
                     <key>UISceneClassName</key>
                     <string>CPTemplateApplicationScene</string>
                     <key>UISceneConfigurationName</key>
-                    <string>WayFindrCarPlayScene</string>
+                    <string>MargCarPlayScene</string>
                     <key>UISceneDelegateClassName</key>
-                    <string>$(PRODUCT_MODULE_NAME).WayFindrCarPlaySceneDelegate</string>
-                </dict>
-            </array>
-            <key>CPTemplateApplicationInstrumentClusterSceneSessionRoleApplication</key>
-            <array>
-                <dict>
-                    <key>UISceneClassName</key>
-                    <string>CPTemplateApplicationInstrumentClusterScene</string>
-                    <key>UISceneConfigurationName</key>
-                    <string>WayFindrCarPlayClusterScene</string>
-                    <key>UISceneDelegateClassName</key>
-                    <string>$(PRODUCT_MODULE_NAME).WayFindrCarPlayInstrumentClusterSceneDelegate</string>
+                    <string>$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate</string>
                 </dict>
             </array>
         </dict>
     </dict>
-    <key>CFBundleDocumentTypes</key>
-    <array>
-        <dict>
-            <key>CFBundleTypeName</key>
-            <string>GPX Route File</string>
-            <key>LSHandlerRank</key>
-            <string>Alternate</string>
-            <key>LSItemContentTypes</key>
-            <array>
-                <string>com.topografix.gpx</string>
-            </array>
-        </dict>
-    </array>
-    <key>UTImportedTypeDeclarations</key>
-    <array>
-        <dict>
-            <key>UTTypeConformsTo</key>
-            <array>
-                <string>public.xml</string>
-            </array>
-            <key>UTTypeDescription</key>
-            <string>GPS Exchange Format (GPX)</string>
-            <key>UTTypeIdentifier</key>
-            <string>com.topografix.gpx</string>
-            <key>UTTypeTagSpecification</key>
-            <dict>
-                <key>public.filename-extension</key>
-                <array>
-                    <string>gpx</string>
-                </array>
-                <key>public.mime-type</key>
-                <string>application/gpx+xml</string>
-            </dict>
-        </dict>
-    </array>
 </dict>
 </plist>

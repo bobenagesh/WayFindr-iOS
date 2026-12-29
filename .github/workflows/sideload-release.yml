@@ -34,7 +34,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-sideload-spm-
 
-      - name: Install XcodeGen & Generate WayFindr.xcodeproj
+      - name: Install XcodeGen & Generate Marg.xcodeproj
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -44,7 +44,7 @@ jobs:
           fi
           xcodegen generate --spec project.yml
 
-      - name: Build & Package Unsigned WayFindr-unsigned.ipa
+      - name: Build & Package Unsigned Marg-unsigned.ipa
         id: build_ipa
         env:
           TAG_NAME: ${{ github.ref_name }}
@@ -56,33 +56,33 @@ jobs:
           fi
 
           xcodebuild build \
-            -project WayFindr.xcodeproj \
-            -scheme WayFindr \
+            -project Marg.xcodeproj \
+            -scheme Marg \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/DerivedData \
             -clonedSourcePackagesDirPath build/SourcePackages \
             $EXTRA_SPM_FLAGS \
             MARKETING_VERSION="$VERSION" \
-            CODE_SIGN_ENTITLEMENTS="Resources/WayFindr-Sideload.entitlements" \
+            CODE_SIGN_ENTITLEMENTS="Resources/Marg-Sideload.entitlements" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM=""
 
-          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'WayFindr.app' -print -quit)"
+          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'Marg.app' -print -quit)"
           if [ -z "$APP_PATH" ]; then
-            echo "Error: WayFindr.app not found." >&2
+            echo "Error: Marg.app not found." >&2
             exit 1
           fi
 
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
-          (cd build/ipa && zip -qry "../WayFindr-unsigned.ipa" Payload)
+          (cd build/ipa && zip -qry "../Marg-unsigned.ipa" Payload)
 
-          SHA256="$(shasum -a 256 build/WayFindr-unsigned.ipa | awk '{print $1}')"
-          SIZE_BYTES="$(stat -f%z build/WayFindr-unsigned.ipa)"
-          echo "${SHA256}  WayFindr-unsigned.ipa" > build/WayFindr-unsigned.ipa.sha256
+          SHA256="$(shasum -a 256 build/Marg-unsigned.ipa | awk '{print $1}')"
+          SIZE_BYTES="$(stat -f%z build/Marg-unsigned.ipa)"
+          echo "${SHA256}  Marg-unsigned.ipa" > build/Marg-unsigned.ipa.sha256
 
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
@@ -91,16 +91,16 @@ jobs:
       - name: Enforce Deterministic IPA Integrity Gate Before Publishing
         run: |
           python3 scripts/verify-ipa-integrity.py \
-            --ipa build/WayFindr-unsigned.ipa \
+            --ipa build/Marg-unsigned.ipa \
             --apps-json apps.json \
-            --entitlements Resources/WayFindr-Sideload.entitlements \
+            --entitlements Resources/Marg-Sideload.entitlements \
             --repo-root . \
             --json-out build/ipa-integrity-report.json
 
       - name: Generate SLSA Build Provenance Attestation
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: build/WayFindr-unsigned.ipa
+          subject-path: build/Marg-unsigned.ipa
 
       - name: Publish Verified Release to GitHub Releases
         env:
@@ -109,12 +109,12 @@ jobs:
           IPA_SHA256: ${{ steps.build_ipa.outputs.sha256 }}
           IPA_SIZE: ${{ steps.build_ipa.outputs.size }}
         run: |
-          NOTES="$(printf 'WayFindr iOS %s (Unsigned Sideload Release)\n\n- **SHA-256:** `%s`\n- **Size:** %s bytes\n- **Verification:** Passed `scripts/verify-ipa-integrity.py` + SLSA Build Provenance Attestation.\n- **Install:** SideStore / AltStore Classic (`apps.json`) or Sideloadly (https://sideloadly.io).' "$TAG_NAME" "$IPA_SHA256" "$IPA_SIZE")"
+          NOTES="$(printf 'Marg (Saarathi) iOS %s (Unsigned Sideload Release)\n\n- **SHA-256:** `%s`\n- **Size:** %s bytes\n- **Verification:** Passed `scripts/verify-ipa-integrity.py` + SLSA Build Provenance Attestation.\n- **Install:** SideStore / AltStore Classic (`apps.json`) or Sideloadly (https://sideloadly.io).' "$TAG_NAME" "$IPA_SHA256" "$IPA_SIZE")"
           gh release create "$TAG_NAME" \
-            build/WayFindr-unsigned.ipa \
-            build/WayFindr-unsigned.ipa.sha256 \
+            build/Marg-unsigned.ipa \
+            build/Marg-unsigned.ipa.sha256 \
             build/ipa-integrity-report.json \
-            --title "WayFindr iOS ${TAG_NAME}" \
+            --title "Marg (Saarathi) iOS ${TAG_NAME}" \
             --notes "$NOTES"
 
       - name: Open Protected-Branch-Safe PR Updating apps.json
@@ -133,7 +133,7 @@ jobs:
           git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch origin main
           git checkout -B "$PR_BRANCH" origin/main
 
-          DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG_NAME}/WayFindr-unsigned.ipa"
+          DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG_NAME}/Marg-unsigned.ipa"
           python3 scripts/update-altstore-source.py \
             --apps-json apps.json \
             --info-plist Resources/Info.plist \

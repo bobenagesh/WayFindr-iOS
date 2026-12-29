@@ -1,0 +1,291 @@
+//
+//  AppContainer.swift
+//  Marg (Saarathi — Royal Enfield Tripper Dash & Apple CarPlay Companion)
+//
+//  Stage 6: Central Dependency Container wiring Phone UI, TripperConnectionManager,
+//  5-Way JoystickRouter, PhoneMediaBridge, OBDManager, BoschBLETPMSProvider,
+//  MargWeatherProvider, OSMTelemetryEnricher, Headless TFTDisplayEngine,
+//  H264RTPStreamer, Shared NavigationCoordinator & Apple CarPlay Scene.
+//
+
+import Combine
+import CoreLocation
+import Foundation
+import UIKit
+
+@MainActor
+public final class MargDiagnosticsLogStore: ObservableObject {
+    @Published public private(set) var entries: [MargLogEntry] = []
+    private let maxEntries: Int = 200
+
+    public init() {
+        record(category: "App", message: "Marg (Saarathi) core container initialized.")
+    }
+
+    public func record(category: String, message: String) {
+        entries.insert(MargLogEntry(category: category, message: message), at: 0)
+        if entries.count > maxEntries {
+            entries.removeLast(entries.count - maxEntries)
+        }
+        MargSanitizedLogger.info("[\(category)] \(message)")
+    }
+
+    public func clear() {
+        entries.removeAll()
+    }
+}
+
+@MainActor
+public final class AppContainer {
+    public static let shared = AppContainer()
+
+    public let appearance = MargAppearanceSettings()
+    public let thermalMonitor = MargThermalMonitor()
+    public let vehicleStore = MargVehicleStore()
+    public let diagnosticsLog = MargDiagnosticsLogStore()
+    public let dashboard = MargDashboardState()
+    public let destinationStore = MargDestinationStore()
+    public let rideStore = MargRideHistoryStore()
+    public let wallpaperStore = MargIdleWallpaperStore()
+    public let tripperConnection = TripperConnectionManager()
+
+    // Stage 4 Hardware, Media & Telemetry Bridges
+    public let joystickRouter = JoystickRouter()
+    public let phoneMedia = PhoneMediaBridge()
+    public let obdManager = OBDManager()
+    public let tpmsProvider = BoschBLETPMSProvider()
+    public let weatherProvider = MargWeatherProvider()
+    public let osmEnricher = OSMTelemetryEnricher()
+
+    // Stage 5 Headless Off-Screen TFT Renderer & VideoToolbox H.264 RTP Streamer
+    public let tftEngine = TFTDisplayEngine()
+    public let h264Streamer = H264RTPStreamer()
+
+    // Stage 6 Shared NavigationCoordinator (Synced across Tripper Dash TFT & CarPlay)
+    public let navigationCoordinator = NavigationCoordinator()
+
+    public var onCarPlayLocationUpdated: ((CLLocation) -> Void)?
+    public var onCarPlayRouteChanged: ((MargRoutePlan?) -> Void)?
+    public var onCarPlaySnapshotUpdated: ((TFTNavigationSnapshot) -> Void)?
+    public var onCarPlaySafetyAlert: ((String) -> Void)?
+    public var onCarPlayMapThemeChanged: ((Bool) -> Void)?
+
+    private var snapshotSyncTask: Task<Void, Never>?
+    private var cachedWallpaperCGImage: CGImage?
+    private var cachedWallpaperBytesCount: Int = -1
+
+    /// Latest navigation snapshot populated by NavigationCoordinator.
+    public var currentNavigationSnapshot = TFTNavigationSnapshot()
+
+    public init() {
+        tripperConnection.attach(
+            dashboard: dashboard,
+            vehicleStore: vehicleStore,
+            logStore: diagnosticsLog
+        )
+        wireStage4Sensors()
+        wireStage5TFTPipeline()
+        wireStage6NavigationAndCarPlay()
+
+        if let active = vehicleStore.activeVehicle {
+            tpmsProvider.recommendedPSI = active.recommendedFrontPSI
+            diagnosticsLog.record(
+                category: "Vehicles",
+                message: "Active saved vehicle: \(active.name) (\(active.confirmedSSID), rec \(Int(active.recommendedFrontPSI)) PSI)."
+            )
+        }
+    }
+
+    private func wireStage4Sensors() {
+        // 1. 5-Way Handlebar Joystick -> JoystickRouter -> Phone/Media/Screens
+        tripperConnection.telemetryStore.onJoystickKey = { [weak self] key, rawCode in
+            self?.joystickRouter.handle(key: key, rawCode: rawCode)
+            self?.pushTFTSnapshot()
+        }
+
+        joystickRouter.isCallVisibleProvider = { [weak self] in
+            self?.phoneMedia.callStatus.isVisible ?? false
+        }
+        joystickRouter.onAnswerCall = { [weak self] in
+            self?.phoneMedia.answerIncomingCall()
+            self?.diagnosticsLog.record(category: "Call", message: "Joystick UP: Answer incoming call.")
+        }
+        joystickRouter.onRejectOrEndCall = { [weak self] in
+            self?.phoneMedia.rejectOrEndCall()
+            self?.diagnosticsLog.record(category: "Call", message: "Joystick DOWN: Reject / end call.")
+        }
+        joystickRouter.onNextTrack = { [weak self] in
+            self?.phoneMedia.nextTrack()
+        }
+        joystickRouter.onPrevTrack = { [weak self] in
+            self?.phoneMedia.previousTrack()
+        }
+        joystickRouter.onTogglePlayPause = { [weak self] in
+            self?.phoneMedia.togglePlayPause()
+        }
+        joystickRouter.onScreenChanged = { [weak self] screen in
+            self?.diagnosticsLog.record(category: "Dash", message: "5-way joystick switched screen to \(screen.rawValue).")
+            self?.pushTFTSnapshot()
+        }
+
+        // 2. Phone Media & CallKit -> K1G Tripper Dash metadata packets
+        phoneMedia.onTrackChanged = { [weak self] track in
+            self?.tripperConnection.sendNowPlaying(
+                title: track.title,
+                album: track.album,
+                artist: track.artist,
+                isPlaying: track.isPlaying
+            )
+            self?.pushTFTSnapshot()
+        }
+        phoneMedia.onCallStatusChanged = { [weak self] status in
+            self?.tripperConnection.sendCallState(status.k1gCode)
+            self?.pushTFTSnapshot()
+        }
+
+        // 3. TPMS 32 PSI Symmetric Alert Logging & CarPlay CPAlertTemplate Forwarding
+        tpmsProvider.onAlertChanged = { [weak self] wheel, reading, level in
+            let msg = "\(wheel.rawValue) \(level.alertTitle): \(String(format: "%.1f", reading.pressurePSI)) PSI (rec \(Int(self?.tpmsProvider.recommendedPSI ?? 32)) PSI)"
+            self?.diagnosticsLog.record(category: "TPMS", message: msg)
+            if level.isCriticalRed {
+                self?.onCarPlaySafetyAlert?(msg)
+            }
+            self?.pushTFTSnapshot()
+        }
+    }
+
+    private func wireStage6NavigationAndCarPlay() {
+        appearance.onTFTThemeChanged = { [weak self] mode in
+            guard let self else { return }
+            let isLight = mode.resolvedIsLight()
+            self.onCarPlayMapThemeChanged?(isLight)
+            self.pushTFTSnapshot()
+            self.diagnosticsLog.record(category: "Theme", message: "TFT & Map theme set to \(mode.rawValue) (\(isLight ? "Light" : "Dark")).")
+        }
+        appearance.onNavigationMarkerChanged = { [weak self] style in
+            self?.pushTFTSnapshot()
+            self?.diagnosticsLog.record(category: "Nav", message: "Navigation rider marker switched to \(style.rawValue).")
+        }
+
+        navigationCoordinator.attach(
+            dashboard: dashboard,
+            rideStore: rideStore,
+            weatherProvider: weatherProvider,
+            osmEnricher: osmEnricher,
+            logStore: diagnosticsLog
+        )
+        navigationCoordinator.onSnapshotUpdated = { [weak self] snap in
+            self?.currentNavigationSnapshot = snap
+            self?.pushTFTSnapshot()
+            self?.onCarPlaySnapshotUpdated?(snap)
+        }
+        navigationCoordinator.onRouteChanged = { [weak self] route in
+            self?.onCarPlayRouteChanged?(route)
+        }
+        navigationCoordinator.onLocationUpdated = { [weak self] loc in
+            self?.onCarPlayLocationUpdated?(loc)
+        }
+    }
+
+    private func wireStage5TFTPipeline() {
+        // Off-main direct handoff from CoreGraphics renderQueue -> VideoToolbox encodeQueue
+        let streamer = h264Streamer
+        tftEngine.onFrameReady = { pixelBuffer, targetFPS in
+            streamer.encode(pixelBuffer: pixelBuffer, targetFPS: targetFPS)
+        }
+
+        tftEngine.onProjectionLatchTick = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.tripperConnection.sendProjectionFrameLatch()
+            }
+        }
+
+        h264Streamer.onStatsUpdated = { [weak self] stats in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.dashboard.streamFPS = stats.fps
+                self.dashboard.streamBitrateKbps = stats.bitrateKbps
+            }
+        }
+
+        tripperConnection.onReadyForH264Stream = { [weak self] ssid in
+            guard let self else { return }
+            self.navigationCoordinator.setBackgroundStreamingKeepAlive(true)
+            self.tftEngine.updateThermalState(self.thermalMonitor.thermalState)
+            self.pushTFTSnapshot()
+            self.h264Streamer.start(dashIPv4: K1GConstants.dashIPv4, videoPort: K1GConstants.videoPort)
+            self.tftEngine.start()
+            self.startSnapshotSyncLoop()
+            self.diagnosticsLog.record(
+                category: "Stream",
+                message: "Started 526x300 H.264 RTP stream to \(ssid) (\(K1GConstants.dashIPv4):\(K1GConstants.videoPort)) with screen-off keep-alive."
+            )
+        }
+
+        tripperConnection.onStreamMustStop = { [weak self] in
+            guard let self else { return }
+            self.snapshotSyncTask?.cancel()
+            self.snapshotSyncTask = nil
+            self.tftEngine.stop()
+            self.h264Streamer.stop()
+            self.navigationCoordinator.setBackgroundStreamingKeepAlive(false)
+            self.dashboard.streamFPS = 0
+            self.dashboard.streamBitrateKbps = 0
+        }
+    }
+
+    private func startSnapshotSyncLoop() {
+        snapshotSyncTask?.cancel()
+        snapshotSyncTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled, let self else { break }
+                self.tftEngine.updateThermalState(self.thermalMonitor.thermalState)
+                self.pushTFTSnapshot()
+            }
+        }
+    }
+
+    public func pushTFTSnapshot() {
+        if let data = wallpaperStore.customPhotoData {
+            if data.count != cachedWallpaperBytesCount {
+                cachedWallpaperCGImage = UIImage(data: data)?.cgImage
+                cachedWallpaperBytesCount = data.count
+            }
+        } else {
+            cachedWallpaperCGImage = nil
+            cachedWallpaperBytesCount = -1
+        }
+
+        var nav = currentNavigationSnapshot
+        nav.isNavigating = dashboard.isNavigating
+        nav.destinationName = dashboard.activeDestinationName
+        nav.gpsAccuracyMeters = dashboard.gpsAccuracyMeters
+        nav.activeRoadAlert = osmEnricher.roadTelemetry.activeHazardAlert
+
+        let snap = TFTRenderSnapshot(
+            activeScreen: joystickRouter.activeScreen,
+            navigation: nav,
+            media: phoneMedia.currentTrack,
+            albumArtCGImage: phoneMedia.albumArtwork?.cgImage,
+            callStatus: phoneMedia.callStatus,
+            missedCallsCount: phoneMedia.missedCallsCount,
+            weather: weatherProvider.weather,
+            obd: obdManager.snapshot,
+            bike: tripperConnection.telemetryStore.telemetry,
+            osmRoad: osmEnricher.roadTelemetry,
+            frontTPMS: tpmsProvider.frontReading,
+            rearTPMS: tpmsProvider.rearReading,
+            frontAlert: tpmsProvider.frontAlert,
+            rearAlert: tpmsProvider.rearAlert,
+            recommendedPSI: tpmsProvider.recommendedPSI,
+            idleWallpaperMode: wallpaperStore.mode,
+            idleWallpaperCGImage: cachedWallpaperCGImage,
+            isLightTheme: appearance.tftMapTheme.resolvedIsLight(),
+            navigationMarker: appearance.navigationMarker,
+            flashPhaseOn: false,
+            timestamp: Date()
+        )
+        tftEngine.updateSnapshot(snap)
+    }
+}

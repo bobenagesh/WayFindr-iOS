@@ -1,0 +1,302 @@
+//
+//  SettingsAndDiagnosticsViews.swift
+//  Marg (Saarathi — Royal Enfield Tripper Dash & Apple CarPlay Companion)
+//
+//  Stage 2:
+//  - SettingsView (Appearance Light/Dark/System + Liquid Glass Transparency Slider,
+//    Vehicles & Devices Add/Manage, Voice Guidance, Screen-Off Streaming, Sensor Info)
+//  - DiagnosticsView (Live Stream FPS/Bitrate/Latency, Inbound Bike Telemetry & Logs)
+//  - ConnectionDetailsSheet ("Connection details & troubleshooting")
+//
+
+import SwiftUI
+
+// MARK: - 1. Settings View
+
+public struct SettingsView: View {
+    public let container: AppContainer
+    @ObservedObject private var appearance: MargAppearanceSettings
+    @ObservedObject private var vehicleStore: MargVehicleStore
+    @ObservedObject private var dashboard: MargDashboardState
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isAddVehiclePresented = false
+    @State private var newVehicleName: String = ""
+    @State private var newVehicleSSID: String = "RE_MCM5_"
+    @State private var newVehiclePSI: Double = 32.0
+
+    public init(container: AppContainer) {
+        self.container = container
+        self.appearance = container.appearance
+        self.vehicleStore = container.vehicleStore
+        self.dashboard = container.dashboard
+    }
+
+    public var body: some View {
+        NavigationStack {
+            List {
+                // Appearance: Light / Dark / System + Liquid Glass Transparency Slider
+                Section("Appearance & Liquid Glass") {
+                    Picker("Theme Mode", selection: $appearance.mode) {
+                        ForEach(MargAppearanceMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Glass Transparency")
+                                .font(MargTypography.poppins(13, weight: .medium))
+                            Spacer()
+                            Text("\(Int((appearance.glassTransparency * 100).rounded()))%")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $appearance.glassTransparency, in: 0.25...0.95, step: 0.01)
+                            .tint(MargPalette.actionBlue)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("TFT & Navigation Map Theme")
+                            .font(MargTypography.poppins(13, weight: .medium))
+                        Picker("TFT & Map Theme", selection: $appearance.tftMapTheme) {
+                            ForEach(MargTFTMapThemeMode.allCases) { tftMode in
+                                Text(tftMode.rawValue).tag(tftMode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Navigation Rider Marker")
+                            .font(MargTypography.poppins(13, weight: .medium))
+                        Picker("Rider Marker", selection: $appearance.navigationMarker) {
+                            ForEach(MargNavigationMarkerStyle.allCases) { style in
+                                Text(style.rawValue).tag(style)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                }
+
+                // Vehicles & Devices Management
+                Section("Vehicles & Devices") {
+                    ForEach(vehicleStore.vehicles) { bike in
+                        let isActive = (bike.id == vehicleStore.activeVehicle?.id)
+                        Button {
+                            vehicleStore.selectActiveVehicle(bike.id)
+                            container.diagnosticsLog.record(category: "Vehicles", message: "Selected active vehicle \(bike.name) (\(bike.confirmedSSID)).")
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(bike.name)
+                                        .font(MargTypography.poppins(14, weight: .bold))
+                                        .foregroundStyle(.primary)
+                                    Text("\(bike.confirmedSSID) • Rec \(Int(bike.recommendedFrontPSI)) PSI")
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if isActive {
+                                    Label("Active", systemImage: "checkmark.circle.fill")
+                                        .font(MargTypography.poppins(12, weight: .bold))
+                                        .foregroundStyle(MargPalette.streamingGreen)
+                                }
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        for idx in offsets {
+                            vehicleStore.removeVehicle(vehicleStore.vehicles[idx].id)
+                        }
+                    }
+
+                    Button {
+                        isAddVehiclePresented = true
+                    } label: {
+                        Label("Add New Device / Vehicle", systemImage: "plus.circle.fill")
+                            .font(MargTypography.poppins(14, weight: .semibold))
+                            .foregroundStyle(MargPalette.actionBlue)
+                    }
+                }
+
+                // Navigation, Voice & Streaming
+                Section("Navigation & Streaming") {
+                    Picker("Voice Guidance", selection: $dashboard.voiceMode) {
+                        ForEach(VoiceGuidanceMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    Toggle("Continue Streaming When Screen Is Off", isOn: $dashboard.screenOffStreamingEnabled)
+                    LabeledContent("Routing & Map", value: "OSRM + OpenFreeMap")
+                }
+
+                // Hardware Safety Summary
+                Section("Sensors & Safety Guardrails") {
+                    LabeledContent("OBD-II CAN Firewall", value: "Read-Only Active")
+                    LabeledContent("TPMS Recommended", value: "32 PSI (±2 Orange / ±4 Red)")
+                    LabeledContent("5-Way Handlebar", value: "Up Answer • Down End • L/R Track")
+                }
+            }
+            .navigationTitle("Settings")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $isAddVehiclePresented) {
+                NavigationStack {
+                    Form {
+                        Section("Confirm Tripper Dash Device") {
+                            TextField("Motorcycle Name (e.g. Himalayan 450)", text: $newVehicleName)
+                            TextField("Confirmed SSID (e.g. RE_MCM5_260225)", text: $newVehicleSSID)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                            Stepper("Recommended Tire PSI: \(Int(newVehiclePSI)) PSI", value: $newVehiclePSI, in: 26...42, step: 1)
+                        }
+                        Section {
+                            Text("Once saved, tapping Connect on the Home screen will directly connect to this confirmed RE_* Tripper Dash.")
+                                .font(MargTypography.poppins(12))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .navigationTitle("Add Vehicle / Device")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { isAddVehiclePresented = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Confirm & Save") {
+                                vehicleStore.addOrConfirmVehicle(
+                                    name: newVehicleName.isEmpty ? "Royal Enfield" : newVehicleName,
+                                    ssid: newVehicleSSID,
+                                    recommendedPSI: newVehiclePSI
+                                )
+                                newVehicleName = ""
+                                newVehicleSSID = "RE_MCM5_"
+                                newVehiclePSI = 32.0
+                                isAddVehiclePresented = false
+                            }
+                            .disabled(newVehicleSSID.trimmingCharacters(in: .whitespacesAndNewlines).count < 4)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 2. Diagnostics View
+
+public struct DiagnosticsView: View {
+    public let container: AppContainer
+    @ObservedObject private var dashboard: MargDashboardState
+    @ObservedObject private var logStore: MargDiagnosticsLogStore
+    @Environment(\.dismiss) private var dismiss
+
+    public init(container: AppContainer) {
+        self.container = container
+        self.dashboard = container.dashboard
+        self.logStore = container.diagnosticsLog
+    }
+
+    public var body: some View {
+        NavigationStack {
+            List {
+                Section("H.264 RTP Stream & Link Health") {
+                    LabeledContent("State", value: dashboard.connectionPhase.title)
+                    LabeledContent("Stream Resolution", value: "526×300 (4\" Circular TFT)")
+                    LabeledContent("Frame Rate", value: String(format: "%.1f FPS", dashboard.streamFPS))
+                    LabeledContent("Bitrate", value: "\(dashboard.streamBitrateKbps) kbps")
+                    LabeledContent("UDP :2002 RX Packets", value: "\(dashboard.udpRxPackets)")
+                    LabeledContent("Latency", value: "\(dashboard.latencyMs) ms")
+                    LabeledContent("GPS Health", value: dashboard.gpsAccuracyMeters.map { String(format: "±%.0f m Lock", $0) } ?? "Acquiring")
+                }
+
+                Section("Inbound Tripper Dash Telemetry") {
+                    LabeledContent("Speed / RPM", value: "\(Int(dashboard.bikeSpeedKmh.rounded())) km/h • \(dashboard.bikeRPM) RPM")
+                    LabeledContent("Gear / Fuel", value: "G\(dashboard.bikeGear) • \(dashboard.bikeFuelPercent)%")
+                    LabeledContent("Battery / Odometer", value: String(format: "%.1f V • %.0f km", dashboard.bikeBatteryVolts, dashboard.bikeOdometerKm))
+                    LabeledContent("Last 5-Way Joystick", value: dashboard.lastJoystickLabel)
+                }
+
+                Section("Sanitized Live Logs") {
+                    if logStore.entries.isEmpty {
+                        Text("No diagnostic logs yet.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(logStore.entries) { entry in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(entry.category)
+                                        .font(MargTypography.poppins(11, weight: .bold))
+                                        .foregroundStyle(MargPalette.actionBlue)
+                                    Spacer()
+                                    Text(entry.timestamp.formatted(date: .omitted, time: .standard))
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(entry.message)
+                                    .font(.system(size: 12, design: .monospaced))
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Diagnostics")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Clear") { logStore.clear() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 3. Connection Details & Troubleshooting Sheet
+
+public struct ConnectionDetailsSheet: View {
+    public let container: AppContainer
+    @ObservedObject private var vehicleStore: MargVehicleStore
+    @ObservedObject private var dashboard: MargDashboardState
+    @Environment(\.dismiss) private var dismiss
+
+    public init(container: AppContainer) {
+        self.container = container
+        self.vehicleStore = container.vehicleStore
+        self.dashboard = container.dashboard
+    }
+
+    public var body: some View {
+        NavigationStack {
+            List {
+                Section("Active Vehicle Endpoint") {
+                    LabeledContent("Vehicle", value: vehicleStore.activeVehicle?.name ?? "None")
+                    LabeledContent("Confirmed SSID", value: vehicleStore.activeVehicle?.confirmedSSID ?? "Unpaired")
+                    LabeledContent("Dash IP / Control", value: "192.168.1.1 (UDP :2000 / :2002)")
+                    LabeledContent("H.264 RTP Stream", value: "192.168.1.1:5000 (PT 96)")
+                    LabeledContent("Current Status", value: dashboard.connectionPhase.title)
+                }
+
+                Section("Troubleshooting Checklist") {
+                    Label("Turn ignition ON and wait ~25 seconds for the Tripper Dash K1G daemon to finish booting.", systemImage: "1.circle.fill")
+                    Label("On free sideloaded builds, join your bike's RE_MCM5_* Wi-Fi (password 12345678) in iOS Settings → Wi-Fi, then tap Connect.", systemImage: "2.circle.fill")
+                    Label("Ensure Local Network permission is enabled for Saarathi in iOS Settings.", systemImage: "3.circle.fill")
+                    Label("Use BLE 4.0/5.0 for OBD-II and Bosch TPMS so iPhone Wi-Fi stays dedicated to the Tripper Dash.", systemImage: "4.circle.fill")
+                }
+                .font(MargTypography.poppins(13))
+            }
+            .navigationTitle("Connection Details")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}

@@ -4,5 +4,11 @@
 <dict>
     <key>com.apple.developer.carplay-maps</key>
     <true/>
+    <key>com.apple.developer.networking.HotspotConfiguration</key>
+    <true/>
+    <key>com.apple.developer.networking.wifi-info</key>
+    <true/>
+    <key>com.apple.developer.weatherkit</key>
+    <true/>
 </dict>
 </plist>

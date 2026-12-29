@@ -1,0 +1,139 @@
+//
+//  DashTelemetryStore.swift
+//  Marg (Saarathi — Royal Enfield Tripper Dash & Apple CarPlay Companion)
+//
+//  Stage 3: Two-Way Inbound Telemetry & 5-Way Joystick Packet Parser
+//  - Parses incoming K1G segments from the Tripper Dash unit on UDP :2002:
+//    speed, RPM, gear position, fuel level, battery voltage, trip/odometer,
+//    warning indicators, and 09 00 5-way handlebar joystick codes.
+//  - Publishes values into an observable store feeding the headless TFT UI & DiagnosticsView.
+//
+
+import Combine
+import Foundation
+
+public struct BikeInboundTelemetry: Equatable, Sendable {
+    public var speedKmh: Double = 0.0
+    public var rpm: Int = 0
+    public var gear: Int = 0
+    public var fuelPercent: Int = 78
+    public var batteryVolts: Double = 14.1
+    public var tripKm: Double = 0.0
+    public var odometerKm: Double = 4218.0
+    public var lowFuelWarning: Bool = false
+    public var highTempWarning: Bool = false
+    public var absWarning: Bool = false
+    public var updatedAt: Date = Date()
+
+    public init() {}
+}
+
+@MainActor
+public final class DashTelemetryStore: ObservableObject {
+    @Published public private(set) var telemetry = BikeInboundTelemetry()
+    @Published public private(set) var rxPacketCount: Int = 0
+    @Published public private(set) var lastRxTimestamp: Date = .distantPast
+    @Published public private(set) var lastJoystickLabel: String = "Ready"
+
+    /// Fired on every valid debounced 5-way joystick press (raw code + mapped key).
+    public var onJoystickKey: ((FiveWayJoystickKey, UInt8) -> Void)?
+    /// Fired immediately on EVERY `09 00` byte so the socket echoes `06 80 <code>` ACK.
+    public var onRequireButtonAck: ((UInt8) -> Void)?
+
+    private var lastButtonTimeByCode: [UInt8: Date] = [:]
+
+    public init() {}
+
+    public func resetSessionCounters() {
+        rxPacketCount = 0
+        lastRxTimestamp = .distantPast
+        lastButtonTimeByCode.removeAll()
+    }
+
+    public func ingestSegments(_ segments: [K1GSegment]) {
+        rxPacketCount += 1
+        lastRxTimestamp = Date()
+
+        var updated = telemetry
+        var telemetryChanged = false
+
+        for seg in segments {
+            // 1. Handlebar 5-Way Joystick events (`09 00 0001 XX`)
+            if seg.type == K1GConstants.SegType.button.rawValue && seg.sub == 0x00,
+               let code = seg.payload.last {
+                onRequireButtonAck?(code)
+                handleDebouncedButtonCode(code)
+                continue
+            }
+
+            // 2. Inbound Vehicle Telemetry frames (`0B <sub-tag>`) when emitted by dash firmware
+            if seg.type == K1GConstants.SegType.telemetry.rawValue {
+                switch seg.sub {
+                case 0x01 where seg.payload.count >= 2: // Speed (0.1 km/h BE)
+                    let raw = (UInt16(seg.payload[0]) << 8) | UInt16(seg.payload[1])
+                    updated.speedKmh = Double(raw) / 10.0
+                    telemetryChanged = true
+                case 0x02 where seg.payload.count >= 2: // RPM (UInt16 BE)
+                    let raw = (UInt16(seg.payload[0]) << 8) | UInt16(seg.payload[1])
+                    updated.rpm = Int(raw)
+                    telemetryChanged = true
+                case 0x03 where !seg.payload.isEmpty: // Gear (0=N, 1..6)
+                    updated.gear = Int(seg.payload[0])
+                    telemetryChanged = true
+                case 0x04 where !seg.payload.isEmpty: // Fuel % (0..100)
+                    updated.fuelPercent = min(100, Int(seg.payload[0]))
+                    updated.lowFuelWarning = updated.fuelPercent <= 15
+                    telemetryChanged = true
+                case 0x05 where seg.payload.count >= 2: // Battery voltage (0.01 V BE)
+                    let raw = (UInt16(seg.payload[0]) << 8) | UInt16(seg.payload[1])
+                    updated.batteryVolts = Double(raw) / 100.0
+                    telemetryChanged = true
+                case 0x06 where seg.payload.count >= 4: // Odometer (0.1 km UInt32 BE)
+                    let raw = (UInt32(seg.payload[0]) << 24)
+                        | (UInt32(seg.payload[1]) << 16)
+                        | (UInt32(seg.payload[2]) << 8)
+                        | UInt32(seg.payload[3])
+                    updated.odometerKm = Double(raw) / 10.0
+                    telemetryChanged = true
+                case 0x07 where !seg.payload.isEmpty: // Warning bitmask (bit0=fuel, bit1=temp, bit2=ABS)
+                    let mask = seg.payload[0]
+                    updated.lowFuelWarning = (mask & 0x01) != 0
+                    updated.highTempWarning = (mask & 0x02) != 0
+                    updated.absWarning = (mask & 0x04) != 0
+                    telemetryChanged = true
+                default:
+                    break
+                }
+            }
+        }
+
+        if telemetryChanged {
+            updated.updatedAt = Date()
+            telemetry = updated
+        }
+    }
+
+    private func handleDebouncedButtonCode(_ code: UInt8) {
+        let now = Date()
+        if let prev = lastButtonTimeByCode[code], now.timeIntervalSince(prev) < K1GConstants.buttonDebounceSec {
+            return
+        }
+        lastButtonTimeByCode[code] = now
+
+        let mapped: (FiveWayJoystickKey, String)
+        switch code {
+        case 0x06, 0x16: mapped = (.up, "09 00 \(String(format: "%02X", code)) (UP)")
+        case 0x07, 0x15: mapped = (.down, "09 00 \(String(format: "%02X", code)) (DOWN)")
+        case 0x0A, 0x14: mapped = (.left, "09 00 \(String(format: "%02X", code)) (LEFT)")
+        case 0x09, 0x13: mapped = (.right, "09 00 \(String(format: "%02X", code)) (RIGHT)")
+        case 0x05, 0x18: mapped = (.centerTap, "09 00 \(String(format: "%02X", code)) (CENTER)")
+        case 0x12, 0x20: mapped = (.centerLongPress, "09 00 \(String(format: "%02X", code)) (HOLD CENTER)")
+        default:
+            lastJoystickLabel = String(format: "09 00 %02X (RAW)", code)
+            return
+        }
+
+        lastJoystickLabel = mapped.1
+        onJoystickKey?(mapped.0, code)
+    }
+}

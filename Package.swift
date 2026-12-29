@@ -2,14 +2,14 @@
 import PackageDescription
 
 let package = Package(
-    name: "WayFindr",
+    name: "Marg",
     platforms: [
         .iOS(.v18)
     ],
     products: [
         .library(
-            name: "WayFindrKit",
-            targets: ["WayFindrKit"]
+            name: "MargKit",
+            targets: ["MargKit"]
         )
     ],
     dependencies: [
@@ -20,12 +20,12 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "WayFindrKit",
+            name: "MargKit",
             dependencies: [
                 .product(name: "MapLibre", package: "maplibre-gl-native-distribution")
             ],
-            path: "Sources",
-            exclude: ["WayFindrApp.swift"]
+            path: "Sources/Marg",
+            exclude: ["App/MargApp.swift"]
         )
     ]
 )
