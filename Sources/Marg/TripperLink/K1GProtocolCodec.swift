@@ -58,9 +58,12 @@ public enum K1GConstants {
     public static let txPort: UInt16 = 2000
     public static let rxPort: UInt16 = 2002
     public static let rtpPort: UInt16 = 5000
+    public static let videoPort: UInt16 = rtpPort
 
     public static let frameWidth: Int = 526
     public static let frameHeight: Int = 300
+    public static let videoWidth: Int = frameWidth
+    public static let videoHeight: Int = frameHeight
     public static let activeFPS: Int = 4
     public static let staticFPS: Int = 2
     public static let defaultBitrateBps: Int = 384_000

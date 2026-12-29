@@ -21,13 +21,25 @@ import UIKit
 import VideoToolbox
 
 public struct H264StreamStats: Equatable, Sendable {
-    public var fps: Double = 0.0
-    public var bitrateKbps: Int = 0
-    public var framesEncoded: Int = 0
-    public var rtpPacketsSent: Int = 0
-    public var encoderRecoveries: Int = 0
+    public var fps: Double
+    public var bitrateKbps: Int
+    public var framesEncoded: Int
+    public var rtpPacketsSent: Int
+    public var encoderRecoveries: Int
 
-    public init() {}
+    public init(
+        fps: Double = 0.0,
+        bitrateKbps: Int = 0,
+        framesEncoded: Int = 0,
+        rtpPacketsSent: Int = 0,
+        encoderRecoveries: Int = 0
+    ) {
+        self.fps = fps
+        self.bitrateKbps = bitrateKbps
+        self.framesEncoded = framesEncoded
+        self.rtpPacketsSent = rtpPacketsSent
+        self.encoderRecoveries = encoderRecoveries
+    }
 }
 
 public final class H264RTPStreamer: @unchecked Sendable {

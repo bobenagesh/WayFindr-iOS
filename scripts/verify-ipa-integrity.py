@@ -153,6 +153,17 @@ def verify_ipa(
 
         bundle_id = str(info_plist.get("CFBundleIdentifier", ""))
         version = str(info_plist.get("CFBundleShortVersionString", ""))
+        executable_name = str(info_plist.get("CFBundleExecutable", ""))
+        if not executable_name:
+            errors.append("[Info.plist] Missing CFBundleExecutable key.")
+        else:
+            exec_member = f"{app_root}{executable_name}"
+            if exec_member not in names:
+                errors.append(f"[IPA Archive] Bundle executable '{exec_member}' is missing from .ipa.")
+            else:
+                exec_info = zf.getinfo(exec_member)
+                if exec_info.file_size < 1024:
+                    errors.append(f"[IPA Archive] Bundle executable '{exec_member}' is unexpectedly empty ({exec_info.file_size} bytes).")
         if expected_bundle_id and bundle_id != expected_bundle_id:
             errors.append(
                 f"[Info.plist] Bundle identifier mismatch: IPA has '{bundle_id}', apps.json expects '{expected_bundle_id}'."

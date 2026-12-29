@@ -81,6 +81,7 @@ workflows:
           echo "Verified Resources/Info.plist preserved intact after xcodegen."
       - name: Build Marg-unsigned.ipa (Real iPhone / Sideload)
         script: |
+          set -euo pipefail
           if [ "$INCLUDE_CARPLAY_ENTITLEMENT" = "true" ]; then
             ENTITLEMENTS_PATH="Resources/Marg-AppStore.entitlements"
           else
@@ -102,6 +103,7 @@ workflows:
             DEVELOPMENT_TEAM=""
 
           APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'Marg.app' -print -quit)"
+          test -s "$APP_PATH/Marg" || { echo "Error: Compiled executable $APP_PATH/Marg is missing!"; exit 1; }
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
           (cd build/ipa && zip -qry "../Marg-unsigned.ipa" Payload)
@@ -114,6 +116,7 @@ workflows:
             --repo-root .
       - name: Build & Package iOS Simulator App
         script: |
+          set -euo pipefail
           xcodebuild build \
             -project Marg.xcodeproj \
             -scheme Marg \
