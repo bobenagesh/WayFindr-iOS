@@ -20,6 +20,16 @@
       "category": "navigation",
       "versions": [
         {
+          "version": "1.0.1",
+          "buildVersion": "1.0.1",
+          "date": "2026-12-29T09:26:18Z",
+          "localizedDescription": "WayFindr iOS 1.0.1 verified unsigned release (SHA-256: bd2d08ced924...).",
+          "downloadURL": "https://github.com/bobenagesh/WayFindr-iOS/releases/download/v1.0.1/WayFindr-unsigned.ipa",
+          "size": 4496149,
+          "sha256": "bd2d08ced92427516e2091b48a70729b3755c912d098a5f0614553990cbdea37",
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "1.0.0",
           "buildVersion": "1.0.0",
           "date": "2026-12-29T08:57:09Z",
