@@ -590,7 +590,7 @@ public final class WayFindrCarPlaySceneDelegate: UIResponder, CPTemplateApplicat
     }
 }
 
-extension WayFindrCarPlaySceneDelegate: CPMapTemplateDelegate {
+extension WayFindrCarPlaySceneDelegate: @preconcurrency CPMapTemplateDelegate {
     public func mapTemplate(
         _ mapTemplate: CPMapTemplate,
         panWith direction: CPMapTemplate.PanDirection
@@ -625,17 +625,10 @@ extension WayFindrCarPlaySceneDelegate: CPMapTemplateDelegate {
 
 // MARK: - 5. Secondary Digital Cockpit Scene Delegate (CPInstrumentClusterController)
 
-#if compiler(>=6.2)
-@MainActor
-public final class WayFindrCarPlayInstrumentClusterSceneDelegate: UIResponder,
-    CPTemplateApplicationInstrumentClusterSceneDelegate,
-    @MainActor CPInstrumentClusterControllerDelegate {
-#else
 @MainActor
 public final class WayFindrCarPlayInstrumentClusterSceneDelegate: UIResponder,
     CPTemplateApplicationInstrumentClusterSceneDelegate,
     @preconcurrency CPInstrumentClusterControllerDelegate {
-#endif
 
     private let bridge: WayFindrCarPlaySharedBridge
     private var instrumentClusterController: CPInstrumentClusterController?
