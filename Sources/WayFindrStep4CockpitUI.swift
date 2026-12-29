@@ -16,6 +16,7 @@
 //  Swift 6 Strict Concurrency | iOS 18.0+ / iOS 26-27 Liquid Glass Ready
 //
 
+import Combine
 import CoreLocation
 import Foundation
 import SwiftData
@@ -1534,7 +1535,17 @@ public struct WayFindrGarageSheet: View {
 
 public struct WayFindrCockpitRootView: View {
     @ObservedObject public var mapCoordinator: MapCoordinator
-    @ObservedObject public var hardwareCoordinator: WayFindrHardwareCoordinator
+    /// Deliberately NOT `@ObservedObject`: the coordinator publishes OBD/simulator/TPMS frames
+    /// every ~120 ms, which used to re-evaluate this entire ~700-line cockpit body (both layouts,
+    /// Liquid Glass surfaces, action deck) ~8+ times per second. High-frequency telemetry is now
+    /// observed only by the small `WayFindrLive*` leaf views; the root tracks the few low-frequency
+    /// flags it needs via de-duplicated `onReceive` subscriptions below.
+    public let hardwareCoordinator: WayFindrHardwareCoordinator
+
+    @State private var liveMotionLocked = false
+    @State private var liveTireAlert = false
+    @State private var liveSimulatorMode = false
+    @State private var liveReduceShaders = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1573,11 +1584,11 @@ public struct WayFindrCockpitRootView: View {
     }
 
     private var reduceGlassShaders: Bool {
-        hardwareCoordinator.thermalMonitor.shouldReduceGlassShaders
+        liveReduceShaders
     }
 
     private var isMotionLocked: Bool {
-        hardwareCoordinator.motionLockPolicy.isInputLocked
+        liveMotionLocked
     }
 
     public var body: some View {
@@ -1592,10 +1603,9 @@ public struct WayFindrCockpitRootView: View {
             }
 
             if isPocketLockActive {
-                WayFindrPocketLockOverlay(
-                    localizer: localizer,
-                    speedKmh: hardwareCoordinator.effectiveSpeedKmh,
-                    hasTireAlert: hardwareCoordinator.tpmsManager.hasActiveTireAlert
+                WayFindrLivePocketLockOverlay(
+                    hardware: hardwareCoordinator,
+                    localizer: localizer
                 ) {
                     isPocketLockActive = false
                 }
@@ -1621,8 +1631,26 @@ public struct WayFindrCockpitRootView: View {
         .onChange(of: layoutMode) { _, newMode in
             mapCoordinator.updateFraming(newMode.mapFraming)
         }
-        .onChange(of: hardwareCoordinator.effectiveSpeedKmh) { _, newSpeed in
-            mapCoordinator.currentVehicleSpeedKmh = newSpeed
+        // `@Published` emits on willSet, so hop one run-loop turn to read the committed values.
+        .onReceive(hardwareCoordinator.$obdSnapshot.receive(on: RunLoop.main)) { _ in
+            mapCoordinator.currentVehicleSpeedKmh = hardwareCoordinator.effectiveSpeedKmh
+            let locked = hardwareCoordinator.motionLockPolicy.isInputLocked
+            if locked != liveMotionLocked { liveMotionLocked = locked }
+        }
+        .onReceive(
+            hardwareCoordinator.$frontTPMS.map { _ in () }
+                .merge(with: hardwareCoordinator.$rearTPMS.map { _ in () })
+                .receive(on: RunLoop.main)
+        ) { _ in
+            let alert = hardwareCoordinator.tpmsManager.hasActiveTireAlert
+            if alert != liveTireAlert { liveTireAlert = alert }
+        }
+        .onReceive(hardwareCoordinator.$isSimulatorModeEnabled.removeDuplicates()) { enabled in
+            liveSimulatorMode = enabled
+        }
+        .onReceive(hardwareCoordinator.thermalMonitor.$thermalState.removeDuplicates()) { state in
+            // Previously read without observing the thermal monitor, so it only refreshed by accident.
+            liveReduceShaders = (state == .serious || state == .critical)
         }
         .sheet(isPresented: $isHardwareSheetPresented) {
             WayFindrHardwareSetupSheet(
@@ -1739,10 +1767,8 @@ public struct WayFindrCockpitRootView: View {
                             Spacer(minLength: 2)
 
                             HStack(alignment: .bottom, spacing: WayFindrDesignTokens.Spacing.xs) {
-                                Sherpa450TachometerView(
-                                    rpm: hardwareCoordinator.obdSnapshot.engineRPM,
-                                    speedKmh: hardwareCoordinator.effectiveSpeedKmh,
-                                    gear: hardwareCoordinator.simulatedGear,
+                                WayFindrLiveTachometer(
+                                    hardware: hardwareCoordinator,
                                     compact: true,
                                     reduceShaders: reduceGlassShaders
                                 )
@@ -1758,11 +1784,8 @@ public struct WayFindrCockpitRootView: View {
                                         reduceShaders: reduceGlassShaders
                                     )
 
-                                    TPMSPressureCardsView(
-                                        frontReading: hardwareCoordinator.frontTPMS,
-                                        rearReading: hardwareCoordinator.rearTPMS,
-                                        isFrontStale: hardwareCoordinator.tpmsManager.isFrontReadingStale,
-                                        isRearStale: hardwareCoordinator.tpmsManager.isRearReadingStale,
+                                    WayFindrLiveTPMSCards(
+                                        hardware: hardwareCoordinator,
                                         compact: true,
                                         reduceShaders: reduceGlassShaders
                                     )
@@ -1770,10 +1793,8 @@ public struct WayFindrCockpitRootView: View {
                             }
                             .padding(.horizontal, WayFindrDesignTokens.Spacing.lg)
 
-                            OBDTelemetryStripView(
-                                snapshot: hardwareCoordinator.obdSnapshot,
-                                connectionState: hardwareCoordinator.obdConnectionState,
-                                isSimulator: hardwareCoordinator.isSimulatorModeEnabled,
+                            WayFindrLiveOBDStrip(
+                                hardware: hardwareCoordinator,
                                 compact: true,
                                 reduceShaders: reduceGlassShaders
                             )
@@ -1786,7 +1807,7 @@ public struct WayFindrCockpitRootView: View {
                     .overlay(
                         tftShape
                             .strokeBorder(
-                                hardwareCoordinator.tpmsManager.hasActiveTireAlert
+                                liveTireAlert
                                     ? WayFindrDesignTokens.Colors.dangerCrimson
                                     : Color.white.opacity(0.32),
                                 lineWidth: 3
@@ -1905,10 +1926,8 @@ public struct WayFindrCockpitRootView: View {
                 WayFindrGlassContainer(spacing: WayFindrDesignTokens.Spacing.sm) {
                     VStack(spacing: WayFindrDesignTokens.Spacing.xs + 2) {
                         HStack(alignment: .bottom, spacing: WayFindrDesignTokens.Spacing.sm) {
-                            Sherpa450TachometerView(
-                                rpm: hardwareCoordinator.obdSnapshot.engineRPM,
-                                speedKmh: hardwareCoordinator.effectiveSpeedKmh,
-                                gear: hardwareCoordinator.simulatedGear,
+                            WayFindrLiveTachometer(
+                                hardware: hardwareCoordinator,
                                 compact: false,
                                 reduceShaders: reduceGlassShaders
                             )
@@ -1924,19 +1943,14 @@ public struct WayFindrCockpitRootView: View {
                                     reduceShaders: reduceGlassShaders
                                 )
 
-                                TPMSPressureCardsView(
-                                    frontReading: hardwareCoordinator.frontTPMS,
-                                    rearReading: hardwareCoordinator.rearTPMS,
-                                    isFrontStale: hardwareCoordinator.tpmsManager.isFrontReadingStale,
-                                    isRearStale: hardwareCoordinator.tpmsManager.isRearReadingStale,
+                                WayFindrLiveTPMSCards(
+                                    hardware: hardwareCoordinator,
                                     compact: false,
                                     reduceShaders: reduceGlassShaders
                                 )
 
-                                OBDTelemetryStripView(
-                                    snapshot: hardwareCoordinator.obdSnapshot,
-                                    connectionState: hardwareCoordinator.obdConnectionState,
-                                    isSimulator: hardwareCoordinator.isSimulatorModeEnabled,
+                                WayFindrLiveOBDStrip(
+                                    hardware: hardwareCoordinator,
                                     compact: false,
                                     reduceShaders: reduceGlassShaders
                                 )
@@ -2040,9 +2054,9 @@ public struct WayFindrCockpitRootView: View {
                     }
 
                     gloveButton(
-                        title: hardwareCoordinator.isSimulatorModeEnabled ? "Stop Sim" : "Sherpa Sim",
-                        systemImage: hardwareCoordinator.isSimulatorModeEnabled ? "stop.circle.fill" : "play.circle.fill",
-                        accentColor: hardwareCoordinator.isSimulatorModeEnabled ? WayFindrDesignTokens.Colors.warningAmber : WayFindrDesignTokens.Colors.nominalGreen,
+                        title: liveSimulatorMode ? "Stop Sim" : "Sherpa Sim",
+                        systemImage: liveSimulatorMode ? "stop.circle.fill" : "play.circle.fill",
+                        accentColor: liveSimulatorMode ? WayFindrDesignTokens.Colors.warningAmber : WayFindrDesignTokens.Colors.nominalGreen,
                         accessibilityHint: "Toggles offline Royal Enfield Sherpa 450 telemetry simulator"
                     ) {
                         if hardwareCoordinator.isSimulatorModeEnabled {
@@ -2265,5 +2279,79 @@ public struct WayFindrCockpitRootView: View {
         case .failure(let error):
             bannerMessage = error.localizedDescription
         }
+    }
+}
+
+
+// MARK: - 10. Isolated High-Frequency Telemetry Leaf Views (Render-Cost Isolation)
+//
+// Only these small views observe `WayFindrHardwareCoordinator`, so a ~8 Hz OBD/simulator tick
+// re-renders a tachometer / TPMS card / OBD strip instead of the whole cockpit root.
+// `.equatable()` additionally skips body work when the rendered values did not change.
+
+private struct WayFindrLiveTachometer: View {
+    @ObservedObject var hardware: WayFindrHardwareCoordinator
+    let compact: Bool
+    let reduceShaders: Bool
+
+    var body: some View {
+        Sherpa450TachometerView(
+            rpm: hardware.obdSnapshot.engineRPM,
+            speedKmh: hardware.effectiveSpeedKmh,
+            gear: hardware.simulatedGear,
+            compact: compact,
+            reduceShaders: reduceShaders
+        )
+        .equatable()
+    }
+}
+
+private struct WayFindrLiveTPMSCards: View {
+    @ObservedObject var hardware: WayFindrHardwareCoordinator
+    let compact: Bool
+    let reduceShaders: Bool
+
+    var body: some View {
+        TPMSPressureCardsView(
+            frontReading: hardware.frontTPMS,
+            rearReading: hardware.rearTPMS,
+            isFrontStale: hardware.tpmsManager.isFrontReadingStale,
+            isRearStale: hardware.tpmsManager.isRearReadingStale,
+            compact: compact,
+            reduceShaders: reduceShaders
+        )
+        .equatable()
+    }
+}
+
+private struct WayFindrLiveOBDStrip: View {
+    @ObservedObject var hardware: WayFindrHardwareCoordinator
+    let compact: Bool
+    let reduceShaders: Bool
+
+    var body: some View {
+        OBDTelemetryStripView(
+            snapshot: hardware.obdSnapshot,
+            connectionState: hardware.obdConnectionState,
+            isSimulator: hardware.isSimulatorModeEnabled,
+            compact: compact,
+            reduceShaders: reduceShaders
+        )
+        .equatable()
+    }
+}
+
+private struct WayFindrLivePocketLockOverlay: View {
+    @ObservedObject var hardware: WayFindrHardwareCoordinator
+    let localizer: WayFindrLocalizer
+    let onUnlock: () -> Void
+
+    var body: some View {
+        WayFindrPocketLockOverlay(
+            localizer: localizer,
+            speedKmh: hardware.effectiveSpeedKmh,
+            hasTireAlert: hardware.tpmsManager.hasActiveTireAlert,
+            onUnlock: onUnlock
+        )
     }
 }
