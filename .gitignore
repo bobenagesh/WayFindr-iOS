@@ -35,3 +35,5 @@ GoogleService-Info.plist
 gha-creds-*.json
 .fork-sources/
 .agents/skills/
+__pycache__/
+*.pyc

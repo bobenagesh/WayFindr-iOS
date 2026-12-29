@@ -1,9 +1,7 @@
 name: Build WayFindr iOS (.ipa)
 
+# Manual backup workflow only — automatic pushes to `main` are built on Codemagic M2 (`codemagic.yaml`).
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       macos_runner:

@@ -118,6 +118,7 @@ jobs:
         uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
         env:
           HAS_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -256,6 +257,7 @@ jobs:
         uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
         env:
           HAS_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
           GH_TOKEN: ${{ github.token }}
           TARGET_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
