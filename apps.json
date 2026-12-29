@@ -18,7 +18,18 @@
       "localizedDescription": "Native iOS motorcycle cockpit tailored for the Royal Enfield Himalayan 450 (526x300 Round TFT) with MapLibre OpenStreetMap, K1G Tripper Dash H.264 RTP projection, passive BLE Bosch TPMS, read-only OBD-II CAN firewall, handlebar joystick controls, and 10-language localization.",
       "tintColor": "#29D6FA",
       "category": "navigation",
-      "versions": [],
+      "versions": [
+        {
+          "version": "1.0.0",
+          "buildVersion": "1.0.0",
+          "date": "2026-12-29T08:57:09Z",
+          "localizedDescription": "WayFindr iOS 1.0.0 verified unsigned release (SHA-256: e70b465526d0...).",
+          "downloadURL": "https://github.com/bobenagesh/WayFindr-iOS/releases/download/v1.0.0/WayFindr-unsigned.ipa",
+          "size": 4487434,
+          "sha256": "e70b465526d0fa7b004a35c697cdebeeb9e833309fb1900cafaed987124db30f",
+          "minOSVersion": "18.0"
+        }
+      ],
       "appPermissions": {
         "entitlements": [],
         "privacy": {
