@@ -27,9 +27,23 @@ Native iOS motorcycle navigation & telemetry cockpit inspired by [`1857rebels/Wa
    - **Browser iOS Simulator (Appetize.io — Automatic or Manual):**
      - **Automatic:** Add your Appetize API token as a GitHub Repository Secret named **`APPETIZE_API_TOKEN`** under **Settings → Secrets and variables → Actions** (and optionally **`APPETIZE_PUBLIC_KEY`** to reuse one fixed emulator link). Every push will auto-upload `WayFindr-simulator.app.zip` and post a clickable **Launch Cockpit (Landscape iPhone)** link right in the GitHub Actions run summary!
      - **Manual:** Download **`WayFindr-simulator-app`** (`WayFindr-simulator-app.zip`) and drag-and-drop it directly onto https://appetize.io.
-3. **Sideload to your iPhone with `iloader`:**
-   - Connect your iPhone to your Windows PC via USB, open **`iloader`**, select `WayFindr-unsigned.ipa`, and sign/install with your Apple ID.
-   - On iPhone, trust your developer profile under **Settings → General → VPN & Device Management**.
+3. **Sideload to your iPhone (SideStore, AltStore Classic, Sideloadly, or `iloader`):**
+   - **SideStore (On-Device 7-Day Refresh & Updates):**
+     - Tap on iPhone: [`sidestore://source?url=https://raw.githubusercontent.com/bobenagesh/WayFindr-iOS/main/apps.json`](sidestore://source?url=https://raw.githubusercontent.com/bobenagesh/WayFindr-iOS/main/apps.json)
+   - **AltStore Classic (Automatic 7-Day Refresh & Updates):**
+     - Tap on iPhone: [`altstore-classic://source?url=https://raw.githubusercontent.com/bobenagesh/WayFindr-iOS/main/apps.json`](altstore-classic://source?url=https://raw.githubusercontent.com/bobenagesh/WayFindr-iOS/main/apps.json) *(uses `altstore-classic://` instead of `altstore://` so iOS never misroutes you to EU-only AltStore PAL)*.
+     - Or paste `https://raw.githubusercontent.com/bobenagesh/WayFindr-iOS/main/apps.json` directly into **SideStore / AltStore Classic → Browse → Sources → +**.
+   - **Sideloadly (Direct Verified `.ipa` from Windows):**
+     - Download Sideloadly **exclusively** from the official site: https://sideloadly.io *(never use third-party Sideloadly mirrors)*.
+     - Download `WayFindr-unsigned.ipa` and `WayFindr-unsigned.ipa.sha256` exclusively from this repository's [GitHub Releases](https://github.com/bobenagesh/WayFindr-iOS/releases).
+     - Verify the SHA-256 checksum in Windows PowerShell before installing:
+       ```powershell
+       (Get-FileHash .\WayFindr-unsigned.ipa -Algorithm SHA256).Hash.ToLower()
+       Get-Content .\WayFindr-unsigned.ipa.sha256
+       ```
+     - Drag `WayFindr-unsigned.ipa` into Sideloadly, sign with your Apple ID, and trust your developer profile under **Settings → General → VPN & Device Management**.
+   - **`iloader` (Alternative Windows Sideloader):**
+     - Connect your iPhone via USB, open **`iloader`**, select `WayFindr-unsigned.ipa`, and sign/install with your Apple ID.
 4. **Test Indoors & Connect to Tripper Dash:**
    - Tap **Sherpa Sim** in the cockpit action bar to preview live RPM (4,700–5,700 amber buzz band & 8,000+ redline), speed, coolant, voltage, and simulated Front/Rear TPMS readings.
    - Tap **Tripper TFT → Test 526×300 H.264 RTP Loopback** to verify the hardware VideoToolbox H.264 + RFC 6184 RTP encoder indoors or on Appetize.io; on the motorcycle, join your bike's `RE_*` Wi-Fi (`12345678`) in iOS Settings and tap **Connect Tripper Dash**.

@@ -14,6 +14,7 @@ build/
 *.moved-aside
 *.hmap
 *.ipa
+*.tipa
 *.dSYM.zip
 *.dSYM
 
@@ -27,5 +28,10 @@ Carthage/Build/
 *.p12
 *.cer
 *.mobileprovision
+*.mobiledevicepairing
 Secrets.plist
 GoogleService-Info.plist
+.gemini/
+gha-creds-*.json
+.fork-sources/
+.agents/skills/

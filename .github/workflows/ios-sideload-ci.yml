@@ -1,0 +1,167 @@
+name: iOS Sideload PR Security CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+# Least-privilege default: grant zero permissions unless explicitly declared per job.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-ipa-integrity:
+    name: Build Unsigned IPA & Deterministic Security Gate (PR)
+    runs-on: macos-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository (no persisted credentials)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache Swift Package Manager (MapLibre)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-sideload-spm-${{ hashFiles('project.yml', 'Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-sideload-spm-
+
+      - name: Install XcodeGen & Generate WayFindr.xcodeproj
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate --spec project.yml
+
+      - name: Build Unsigned WayFindr.app (Zero Signing Secrets)
+        run: |
+          EXTRA_SPM_FLAGS=""
+          if [ -f "Package.resolved" ]; then
+            EXTRA_SPM_FLAGS="-onlyUsePackageVersionsFromResolvedFile"
+          fi
+
+          xcodebuild build \
+            -project WayFindr.xcodeproj \
+            -scheme WayFindr \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            $EXTRA_SPM_FLAGS \
+            CODE_SIGN_ENTITLEMENTS="Resources/WayFindr-Sideload.entitlements" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package WayFindr-unsigned.ipa
+        run: |
+          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'WayFindr.app' -print -quit)"
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: WayFindr.app not found." >&2
+            exit 1
+          fi
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          (cd build/ipa && zip -qry "../WayFindr-unsigned.ipa" Payload)
+          ls -lh build/WayFindr-unsigned.ipa
+
+      - name: Run Deterministic IPA Integrity & Privacy Gate
+        run: |
+          python3 scripts/verify-ipa-integrity.py \
+            --ipa build/WayFindr-unsigned.ipa \
+            --apps-json apps.json \
+            --entitlements Resources/WayFindr-Sideload.entitlements \
+            --repo-root . \
+            --json-out build/ipa-integrity-report.json
+
+      - name: Upload Integrity Report Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipa-integrity-report
+          path: build/ipa-integrity-report.json
+          retention-days: 14
+
+  pr-gemini-security-audit:
+    name: Gemini CLI Security Diff Audit (PR)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+
+    steps:
+      - name: Checkout repository (full history for PR diff, no persisted credentials)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect Security-Sensitive Diffs
+        id: changed
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          CHANGED_FILES="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          echo "Changed files:"
+          echo "$CHANGED_FILES"
+          if echo "$CHANGED_FILES" | grep -Eq '(Info\.plist$|\.entitlements$|^\.github/workflows/|^apps\.json$|^scripts/|Step2Mapping|Step3Hardware|Step8TripperDash|OpenStreetMap)'; then
+            echo "security_sensitive=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "security_sensitive=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Audit Security-Sensitive PR Diff with Gemini CLI (Read/Diff-Only Allowlist)
+        if: steps.changed.outputs.security_sensitive == 'true' && env.HAS_GEMINI_KEY == 'true'
+        uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
+        env:
+          HAS_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          gemini_cli_version: '0.39.1'
+          settings: |
+            {
+              "model": {
+                "maxSessionTurns": 25
+              },
+              "maxSessionTurns": 25,
+              "telemetry": {
+                "enabled": false
+              },
+              "tools": {
+                "core": [
+                  "read_file",
+                  "list_directory",
+                  "glob",
+                  "grep_search",
+                  "run_shell_command(git diff)",
+                  "run_shell_command(git status)",
+                  "run_shell_command(git log)"
+                ]
+              }
+            }
+          prompt: |
+            Perform a read-only security audit of the git diff between $BASE_SHA and $HEAD_SHA.
+            Inspect changes to Info.plist, *.entitlements, networking code, apps.json, scripts/, and .github/workflows/.
+            Check specifically for:
+            1. Undeclared NS*UsageDescription permissions missing from apps.json.
+            2. Paid-only entitlements that break free Apple ID sideloading in AltStore Classic / SideStore / Sideloadly.
+            3. Plaintext HTTP ATS exceptions (NSAllowsArbitraryLoads) or unauthenticated remote endpoints.
+            4. Unpinned GitHub Actions, overly broad permissions, or shell injection via github.event.* expressions.
+            5. Hardcoded API keys, tokens, or Apple ID credential egress outside *.apple.com / OS Keychain (never UserDefaults, logs, or Anisette relays).
+            6. Counterfeit Sideloadly repo references, hardcoded cdn.altstore.io overwrite URLs, or bare altstore:// links (must be altstore-classic:// or sidestore://).
+            Summarize findings concisely with severity levels (Critical/High/Medium/Low).

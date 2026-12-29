@@ -1,0 +1,38 @@
+{
+  "name": "WayFindr iOS Official Source",
+  "identifier": "com.wayfindr.ios.source",
+  "subtitle": "Native iOS motorcycle navigation & telemetry cockpit for Royal Enfield Himalayan 450",
+  "description": "Official AltStore Classic & SideStore source for WayFindr iOS. All releases are built reproducibly from source with SLSA provenance attestations and zero paid-only entitlements.",
+  "sourceURL": "https://raw.githubusercontent.com/bobenagesh/WayFindr-iOS/main/apps.json",
+  "website": "https://github.com/bobenagesh/WayFindr-iOS",
+  "tintColor": "#29D6FA",
+  "featuredApps": [
+    "com.wayfindr.ios"
+  ],
+  "apps": [
+    {
+      "name": "WayFindr",
+      "bundleIdentifier": "com.wayfindr.ios",
+      "developerName": "bobenagesh",
+      "subtitle": "Motorcycle Navigation, K1G Tripper Dash & Telemetry Cockpit",
+      "localizedDescription": "Native iOS motorcycle cockpit tailored for the Royal Enfield Himalayan 450 (526x300 Round TFT) with MapLibre OpenStreetMap, K1G Tripper Dash H.264 RTP projection, passive BLE Bosch TPMS, read-only OBD-II CAN firewall, handlebar joystick controls, and 10-language localization.",
+      "tintColor": "#29D6FA",
+      "category": "navigation",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSLocationWhenInUseUsageDescription": "WayFindr uses your location for turn-by-turn motorcycle navigation, speed tracking, and offline mountain-corridor maps.",
+          "NSLocationAlwaysAndWhenInUseUsageDescription": "WayFindr uses background location to maintain continuous turn-by-turn navigation on your motorcycle cockpit and Apple CarPlay.",
+          "NSBluetoothAlwaysUsageDescription": "WayFindr uses Bluetooth to passively read Bosch TPMS tire pressure broadcasts and connect to read-only BLE OBD-II ELM327 adapters.",
+          "NSLocalNetworkUsageDescription": "WayFindr connects over local Wi-Fi (192.168.1.1 UDP 2000/2002/5000) to the Royal Enfield Tripper Dash TFT unit and optionally to fallback Wi-Fi ELM327 OBD-II adapters.",
+          "NSPhotoLibraryUsageDescription": "WayFindr lets you select photos from your library for fixed or rotating round-glass cockpit wallpapers.",
+          "NSAppleMusicUsageDescription": "WayFindr displays the currently playing song and artist on your motorcycle dash with handlebar playback controls.",
+          "NSMicrophoneUsageDescription": "WayFindr uses your microphone for hands-free Siri and Gemini voice assistant triggers.",
+          "NSSpeechRecognitionUsageDescription": "WayFindr uses speech recognition for hands-free motorcycle voice commands."
+        }
+      }
+    }
+  ],
+  "news": []
+}

@@ -1,0 +1,43 @@
+# Reference Weekly Fork Sync Workflow (copy into .github/workflows/ or a central ops repo)
+# Uses a fine-grained PAT (`FORKS_SYNC_TOKEN` with `contents: write` on your forks) to keep
+# all skill forks synced with upstream on an odd-minute weekly schedule.
+
+name: Sync Upstream Skill Forks
+
+on:
+  schedule:
+    # Mondays at 04:23 UTC (odd minute avoids :00/:15/:30/:45 GitHub scheduler spikes)
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sync-forks:
+    name: Sync bobenagesh Skill Forks with Upstream
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Sync verified public skill forks via gh repo sync
+        env:
+          GH_TOKEN: ${{ secrets.FORKS_SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+          FORKS=(
+            "bobenagesh/gstack"
+            "bobenagesh/skills"
+            "bobenagesh/plugins"
+            "bobenagesh/ui-ux-pro-max-skill"
+            "bobenagesh/andrej-karpathy-skills"
+            # Uncomment once forked:
+            # "bobenagesh/pstack"
+          )
+
+          for repo in "${FORKS[@]}"; do
+            echo "Syncing ${repo}..."
+            gh repo sync "$repo" --force || echo "::warning::Failed to sync ${repo}"
+            sha="$(gh api "repos/${repo}/commits/main" --jq '.sha')"
+            echo "Latest SHA for ${repo}: ${sha}"
+          done
