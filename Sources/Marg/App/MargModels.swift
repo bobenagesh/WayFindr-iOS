@@ -93,7 +93,7 @@ public enum TripperDashScreen: String, CaseIterable, Codable, Sendable, Identifi
     public var id: String { rawValue }
 }
 
-/// Physical Royal Enfield 5-Way Handlebar Joystick (4 Directional + 1 Center Select Key).
+/// Physical Royal Enfield 5-Way Handlebar Joystick (4 Directional + 1 Center Select) + LHS Home Button.
 public enum FiveWayJoystickKey: String, CaseIterable, Sendable {
     case up
     case down
@@ -101,6 +101,7 @@ public enum FiveWayJoystickKey: String, CaseIterable, Sendable {
     case right
     case centerTap
     case centerLongPress
+    case homeButton
 }
 
 public enum VoiceGuidanceMode: String, CaseIterable, Codable, Sendable, Identifiable {

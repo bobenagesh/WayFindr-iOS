@@ -76,12 +76,14 @@ public final class PhoneMediaBridge: ObservableObject {
     @Published public private(set) var albumArtwork: UIImage?
     @Published public private(set) var callStatus: MargCallStatus = .idle
     @Published public private(set) var missedCallsCount: Int = 0
+    @Published public private(set) var volumePercent: Int = 70
 
     public var onTrackChanged: ((MargMediaTrack) -> Void)?
     public var onCallStatusChanged: ((MargCallStatus) -> Void)?
 
     #if !targetEnvironment(simulator)
     private let player = MPMusicPlayerController.systemMusicPlayer
+    private let hiddenVolumeView = MPVolumeView(frame: .zero)
     #endif
     private let callController = CXCallController()
     private var callProxy: MargCallObserverProxy?
@@ -140,6 +142,26 @@ public final class PhoneMediaBridge: ObservableObject {
         #else
         player.skipToPreviousItem()
         refreshNowPlaying()
+        #endif
+    }
+
+    public func volumeUp() {
+        adjustVolume(delta: 0.10)
+    }
+
+    public func volumeDown() {
+        adjustVolume(delta: -0.10)
+    }
+
+    private func adjustVolume(delta: Float) {
+        let nextPct = max(0, min(100, volumePercent + Int((delta * 100).rounded())))
+        volumePercent = nextPct
+        #if !targetEnvironment(simulator)
+        if let slider = hiddenVolumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
+            let clamped = max(0.0, min(1.0, slider.value + delta))
+            slider.value = clamped
+            volumePercent = Int((clamped * 100).rounded())
+        }
         #endif
     }
 

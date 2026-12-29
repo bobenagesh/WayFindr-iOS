@@ -2,11 +2,13 @@
 //  JoystickRouter.swift
 //  Marg (Saarathi — Royal Enfield Tripper Dash & Apple CarPlay Companion)
 //
-//  Stage 4: 5-Way Handlebar Joystick Router (4 Directional + 1 Center Select Key)
-//  - Incoming / active call: Up = Answer, Down = Reject / End
-//  - Music active: Left / Right = Prev / Next Track, Center = Play / Pause
-//  - Default: Left / Right = Cycle 6 clean dash screens (Navigation, Music, Phone,
-//    Weather, OBD-II, TPMS), Center = Select, Long-Press Center = Back to Navigation
+//  Context-Aware LHS Handlebar Switchgear Router:
+//  - Dedicated LHS Home button: exits active function -> 3x2 Dash Menu Drawer (or Drawer -> Navigation)
+//  - Menu Drawer: Arrows move cursor, Center opens highlighted app
+//  - Music: Up/Down = Volume +/-, Left/Right = Prev/Next Track, Center = Play/Pause
+//  - Navigation: Up/Down = Map Zoom, Left = Cycle Voice Guidance, Right = Recenter, Center = Play/Pause
+//  - Phone / Incoming Call: Up = Answer, Down = Reject/End
+//  - TPMS: Up/Down = Toggle PSI <-> bar
 //
 
 import Combine
@@ -15,6 +17,9 @@ import Foundation
 @MainActor
 public final class JoystickRouter: ObservableObject {
     @Published public var activeScreen: TripperDashScreen = .navigation
+    @Published public var isMenuDrawerOpen: Bool = false
+    @Published public var menuCursorIndex: Int = 0
+    @Published public var showTPMSInBar: Bool = false
     @Published public private(set) var lastActionSummary: String = "Ready"
 
     public var isCallVisibleProvider: (() -> Bool)?
@@ -23,8 +28,12 @@ public final class JoystickRouter: ObservableObject {
     public var onNextTrack: (() -> Void)?
     public var onPrevTrack: (() -> Void)?
     public var onTogglePlayPause: (() -> Void)?
+    public var onVolumeUp: (() -> Void)?
+    public var onVolumeDown: (() -> Void)?
     public var onZoomIn: (() -> Void)?
     public var onZoomOut: (() -> Void)?
+    public var onCycleVoiceMode: (() -> Void)?
+    public var onRecenterMap: (() -> Void)?
     public var onScreenChanged: ((TripperDashScreen) -> Void)?
 
     public init() {}
@@ -32,15 +41,15 @@ public final class JoystickRouter: ObservableObject {
     public func handle(key: FiveWayJoystickKey, rawCode: UInt8 = 0) {
         let callVisible = isCallVisibleProvider?() ?? false
 
-        // 1. Call Priority: Up = Answer, Down = Reject / End
+        // 1. Incoming / Active Call Priority: Up = Answer, Down = Reject / End
         if callVisible {
             switch key {
             case .up:
-                lastActionSummary = "Answered Call (Up)"
+                lastActionSummary = "Call: Answer (Up)"
                 onAnswerCall?()
                 return
             case .down:
-                lastActionSummary = "Rejected / Ended Call (Down)"
+                lastActionSummary = "Call: Reject / End (Down)"
                 onRejectOrEndCall?()
                 return
             default:
@@ -48,68 +57,130 @@ public final class JoystickRouter: ObservableObject {
             }
         }
 
-        // 2. Music Screen Priority: Left / Right = Track Skip, Center = Play/Pause
-        if activeScreen == .music {
-            switch key {
-            case .left:
-                lastActionSummary = "Previous Track (Left)"
-                onPrevTrack?()
-                return
-            case .right:
-                lastActionSummary = "Next Track (Right)"
-                onNextTrack?()
-                return
-            case .centerTap:
-                lastActionSummary = "Play / Pause (Center)"
-                onTogglePlayPause?()
-                return
-            case .up:
-                cycleScreen(delta: -1)
-                return
-            case .down:
-                cycleScreen(delta: 1)
-                return
-            case .centerLongPress:
+        // 2. Dedicated LHS Home Button (or Center Long-Press): Back to Menu Drawer (or Drawer -> Navigation)
+        if key == .homeButton || key == .centerLongPress {
+            if isMenuDrawerOpen {
                 selectScreen(.navigation)
-                return
+                lastActionSummary = "Home -> Navigation"
+            } else {
+                isMenuDrawerOpen = true
+                menuCursorIndex = TripperDashScreen.allCases.firstIndex(of: activeScreen) ?? 0
+                lastActionSummary = "Home -> Menu Drawer"
             }
+            return
         }
 
-        // 3. General 5-Way Navigation across the 6 clean dash screens
-        switch key {
-        case .left:
-            cycleScreen(delta: -1)
-        case .right:
-            cycleScreen(delta: 1)
-        case .up:
-            if activeScreen == .navigation {
-                lastActionSummary = "Map Zoom In (Up)"
-                onZoomIn?()
-            } else {
-                cycleScreen(delta: -1)
+        // 3. Menu Drawer Navigation (3x2 Grid)
+        if isMenuDrawerOpen {
+            let count = TripperDashScreen.allCases.count
+            switch key {
+            case .right:
+                menuCursorIndex = (menuCursorIndex + 1) % count
+                lastActionSummary = "Menu: \(TripperDashScreen.allCases[menuCursorIndex].rawValue)"
+            case .left:
+                menuCursorIndex = (menuCursorIndex + count - 1) % count
+                lastActionSummary = "Menu: \(TripperDashScreen.allCases[menuCursorIndex].rawValue)"
+            case .down, .up:
+                menuCursorIndex = (menuCursorIndex + 3) % count
+                lastActionSummary = "Menu: \(TripperDashScreen.allCases[menuCursorIndex].rawValue)"
+            case .centerTap:
+                selectScreen(TripperDashScreen.allCases[menuCursorIndex])
+            case .homeButton, .centerLongPress:
+                selectScreen(.navigation)
             }
-        case .down:
-            if activeScreen == .navigation {
-                lastActionSummary = "Map Zoom Out (Down)"
-                onZoomOut?()
-            } else {
-                cycleScreen(delta: 1)
-            }
-        case .centerTap:
-            if activeScreen == .navigation {
-                lastActionSummary = "Play / Pause (Center)"
+            return
+        }
+
+        // 4. Context-Aware Per-Function Key Mapping
+        switch activeScreen {
+        case .music:
+            switch key {
+            case .up:
+                lastActionSummary = "Music: Volume +"
+                onVolumeUp?()
+            case .down:
+                lastActionSummary = "Music: Volume -"
+                onVolumeDown?()
+            case .left:
+                lastActionSummary = "Music: Prev Track"
+                onPrevTrack?()
+            case .right:
+                lastActionSummary = "Music: Next Track"
+                onNextTrack?()
+            case .centerTap:
+                lastActionSummary = "Music: Play / Pause"
                 onTogglePlayPause?()
-            } else {
-                lastActionSummary = "Selected \(activeScreen.rawValue)"
+            default:
+                break
             }
-        case .centerLongPress:
-            selectScreen(.navigation)
+
+        case .navigation:
+            switch key {
+            case .up:
+                lastActionSummary = "Nav: Zoom In"
+                onZoomIn?()
+            case .down:
+                lastActionSummary = "Nav: Zoom Out"
+                onZoomOut?()
+            case .left:
+                lastActionSummary = "Nav: Cycle Voice"
+                onCycleVoiceMode?()
+            case .right:
+                lastActionSummary = "Nav: Recenter"
+                onRecenterMap?()
+            case .centerTap:
+                lastActionSummary = "Nav: Play / Pause"
+                onTogglePlayPause?()
+            default:
+                break
+            }
+
+        case .phone:
+            switch key {
+            case .up:
+                lastActionSummary = "Phone: Answer"
+                onAnswerCall?()
+            case .down:
+                lastActionSummary = "Phone: End Call"
+                onRejectOrEndCall?()
+            default:
+                break
+            }
+
+        case .tpms:
+            switch key {
+            case .up, .down:
+                showTPMSInBar.toggle()
+                lastActionSummary = showTPMSInBar ? "TPMS: bar" : "TPMS: PSI"
+            case .left:
+                cycleScreen(delta: -1)
+            case .right:
+                cycleScreen(delta: 1)
+            case .centerTap:
+                lastActionSummary = "TPMS: Refresh"
+            default:
+                break
+            }
+
+        case .weather, .obd:
+            switch key {
+            case .left:
+                cycleScreen(delta: -1)
+            case .right:
+                cycleScreen(delta: 1)
+            case .centerTap:
+                lastActionSummary = "\(activeScreen.rawValue): Refresh"
+            default:
+                break
+            }
         }
     }
 
     public func selectScreen(_ screen: TripperDashScreen) {
+        isMenuDrawerOpen = false
         activeScreen = screen
-        lastActionSummary = "Screen: \(screen.rawValue)"
+        menuCursorIndex = TripperDashScreen.allCases.firstIndex(of: screen) ?? 0
+        lastActionSummary = "Opened \(screen.rawValue)"
         onScreenChanged?(screen)
     }
 

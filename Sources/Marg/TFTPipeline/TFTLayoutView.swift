@@ -83,6 +83,11 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
     public var idleWallpaperCGImage: CGImage?
     public var isLightTheme: Bool
     public var navigationMarker: MargNavigationMarkerStyle
+    public var mapProvider: MargMapProviderOption
+    public var isMenuDrawerOpen: Bool
+    public var menuCursorIndex: Int
+    public var showTPMSInBar: Bool
+    public var volumePercent: Int
     public var flashPhaseOn: Bool
     public var timestamp: Date
 
@@ -106,6 +111,11 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
         idleWallpaperCGImage: CGImage? = nil,
         isLightTheme: Bool = false,
         navigationMarker: MargNavigationMarkerStyle = .himalayan450,
+        mapProvider: MargMapProviderOption = .osm,
+        isMenuDrawerOpen: Bool = false,
+        menuCursorIndex: Int = 0,
+        showTPMSInBar: Bool = false,
+        volumePercent: Int = 70,
         flashPhaseOn: Bool = false,
         timestamp: Date = Date()
     ) {
@@ -128,6 +138,11 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
         self.idleWallpaperCGImage = idleWallpaperCGImage
         self.isLightTheme = isLightTheme
         self.navigationMarker = navigationMarker
+        self.mapProvider = mapProvider
+        self.isMenuDrawerOpen = isMenuDrawerOpen
+        self.menuCursorIndex = menuCursorIndex
+        self.showTPMSInBar = showTPMSInBar
+        self.volumePercent = volumePercent
         self.flashPhaseOn = flashPhaseOn
         self.timestamp = timestamp
     }

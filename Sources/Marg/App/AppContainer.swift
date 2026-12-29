@@ -123,6 +123,22 @@ public final class AppContainer {
         joystickRouter.onTogglePlayPause = { [weak self] in
             self?.phoneMedia.togglePlayPause()
         }
+        joystickRouter.onVolumeUp = { [weak self] in
+            self?.phoneMedia.volumeUp()
+            self?.pushTFTSnapshot()
+        }
+        joystickRouter.onVolumeDown = { [weak self] in
+            self?.phoneMedia.volumeDown()
+            self?.pushTFTSnapshot()
+        }
+        joystickRouter.onCycleVoiceMode = { [weak self] in
+            guard let self else { return }
+            let modes = VoiceGuidanceMode.allCases
+            if let idx = modes.firstIndex(of: self.dashboard.voiceMode) {
+                self.dashboard.voiceMode = modes[(idx + 1) % modes.count]
+                self.diagnosticsLog.record(category: "Voice", message: "Voice guidance -> \(self.dashboard.voiceMode.rawValue).")
+            }
+        }
         joystickRouter.onScreenChanged = { [weak self] screen in
             self?.diagnosticsLog.record(category: "Dash", message: "5-way joystick switched screen to \(screen.rawValue).")
             self?.pushTFTSnapshot()
@@ -165,6 +181,10 @@ public final class AppContainer {
         appearance.onNavigationMarkerChanged = { [weak self] style in
             self?.pushTFTSnapshot()
             self?.diagnosticsLog.record(category: "Nav", message: "Navigation rider marker switched to \(style.rawValue).")
+        }
+        appearance.onMapProviderChanged = { [weak self] provider in
+            self?.pushTFTSnapshot()
+            self?.diagnosticsLog.record(category: "Map", message: "Map provider switched to \(provider.displayTitle) (Phone & TFT).")
         }
 
         navigationCoordinator.attach(
@@ -283,6 +303,11 @@ public final class AppContainer {
             idleWallpaperCGImage: cachedWallpaperCGImage,
             isLightTheme: appearance.tftMapTheme.resolvedIsLight(),
             navigationMarker: appearance.navigationMarker,
+            mapProvider: appearance.mapProvider,
+            isMenuDrawerOpen: joystickRouter.isMenuDrawerOpen,
+            menuCursorIndex: joystickRouter.menuCursorIndex,
+            showTPMSInBar: joystickRouter.showTPMSInBar,
+            volumePercent: phoneMedia.volumePercent,
             flashPhaseOn: false,
             timestamp: Date()
         )

@@ -148,6 +148,20 @@ public enum MargNavigationMarkerStyle: String, CaseIterable, Codable, Sendable, 
     public var id: String { rawValue }
 }
 
+public enum MargMapProviderOption: String, CaseIterable, Codable, Sendable, Identifiable {
+    case osm = "OSM"
+    case googleMaps = "Google"
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .osm: return "OpenStreetMap"
+        case .googleMaps: return "Google Maps"
+        }
+    }
+}
+
 @MainActor
 public final class MargAppearanceSettings: ObservableObject {
     @Published public var mode: MargAppearanceMode {
@@ -168,6 +182,13 @@ public final class MargAppearanceSettings: ObservableObject {
         }
     }
 
+    @Published public var mapProvider: MargMapProviderOption {
+        didSet {
+            UserDefaults.standard.set(mapProvider.rawValue, forKey: mapProviderKey)
+            onMapProviderChanged?(mapProvider)
+        }
+    }
+
     /// User-configurable Liquid Glass surface opacity (`0.25` ultra-translucent ... `0.95` crisp frost).
     @Published public var glassTransparency: Double {
         didSet {
@@ -182,10 +203,12 @@ public final class MargAppearanceSettings: ObservableObject {
 
     public var onTFTThemeChanged: ((MargTFTMapThemeMode) -> Void)?
     public var onNavigationMarkerChanged: ((MargNavigationMarkerStyle) -> Void)?
+    public var onMapProviderChanged: ((MargMapProviderOption) -> Void)?
 
     private let modeKey = "com.marg.ui.appearanceMode"
     private let tftThemeKey = "com.marg.tft.mapThemeMode"
     private let markerKey = "com.marg.nav.markerStyle"
+    private let mapProviderKey = "com.marg.nav.mapProvider"
     private let transparencyKey = "com.marg.ui.glassTransparency"
 
     public init() {
@@ -206,6 +229,12 @@ public final class MargAppearanceSettings: ObservableObject {
             self.navigationMarker = parsedMarker
         } else {
             self.navigationMarker = .himalayan450
+        }
+        if let rawMap = UserDefaults.standard.string(forKey: "com.marg.nav.mapProvider"),
+           let parsedMap = MargMapProviderOption(rawValue: rawMap) {
+            self.mapProvider = parsedMap
+        } else {
+            self.mapProvider = .osm
         }
         let savedAlpha = UserDefaults.standard.object(forKey: "com.marg.ui.glassTransparency") as? Double
         self.glassTransparency = min(max(savedAlpha ?? 0.68, 0.25), 0.95)

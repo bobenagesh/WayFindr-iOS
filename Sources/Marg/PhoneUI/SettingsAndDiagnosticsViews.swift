@@ -84,26 +84,43 @@ public struct SettingsView: View {
                 Section("Vehicles & Devices") {
                     ForEach(vehicleStore.vehicles) { bike in
                         let isActive = (bike.id == vehicleStore.activeVehicle?.id)
-                        Button {
-                            vehicleStore.selectActiveVehicle(bike.id)
-                            container.diagnosticsLog.record(category: "Vehicles", message: "Selected active vehicle \(bike.name) (\(bike.confirmedSSID)).")
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(bike.name)
-                                        .font(MargTypography.poppins(14, weight: .bold))
-                                        .foregroundStyle(.primary)
-                                    Text("\(bike.confirmedSSID) • Rec \(Int(bike.recommendedFrontPSI)) PSI")
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if isActive {
-                                    Label("Active", systemImage: "checkmark.circle.fill")
-                                        .font(MargTypography.poppins(12, weight: .bold))
-                                        .foregroundStyle(MargPalette.streamingGreen)
+                        HStack(spacing: 10) {
+                            Button {
+                                vehicleStore.selectActiveVehicle(bike.id)
+                                container.tpmsProvider.recommendedPSI = bike.recommendedFrontPSI
+                                container.diagnosticsLog.record(category: "Vehicles", message: "Selected active vehicle \(bike.name) (\(bike.confirmedSSID)).")
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(bike.name)
+                                            .font(MargTypography.poppins(14, weight: .bold))
+                                            .foregroundStyle(.primary)
+                                        Text("\(bike.confirmedSSID) • Rec \(Int(bike.recommendedFrontPSI)) PSI")
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if isActive {
+                                        Label("Active", systemImage: "checkmark.circle.fill")
+                                            .font(MargTypography.poppins(12, weight: .bold))
+                                            .foregroundStyle(MargPalette.streamingGreen)
+                                    }
                                 }
                             }
+                            .buttonStyle(.plain)
+
+                            Button(role: .destructive) {
+                                vehicleStore.removeVehicle(bike.id)
+                                container.diagnosticsLog.record(category: "Vehicles", message: "Removed vehicle \(bike.name) (\(bike.confirmedSSID)).")
+                            } label: {
+                                Image(systemName: "trash.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(MargPalette.criticalRed)
+                                    .padding(8)
+                                    .background(MargPalette.criticalRed.opacity(0.14), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(bike.name)")
                         }
                     }
                     .onDelete { offsets in
@@ -123,13 +140,23 @@ public struct SettingsView: View {
 
                 // Navigation, Voice & Streaming
                 Section("Navigation & Streaming") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Map Provider (Phone & TFT)")
+                            .font(MargTypography.poppins(13, weight: .medium))
+                        Picker("Map Provider", selection: $appearance.mapProvider) {
+                            ForEach(MargMapProviderOption.allCases) { provider in
+                                Text(provider.displayTitle).tag(provider)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
                     Picker("Voice Guidance", selection: $dashboard.voiceMode) {
                         ForEach(VoiceGuidanceMode.allCases) { mode in
                             Text(mode.rawValue).tag(mode)
                         }
                     }
                     Toggle("Continue Streaming When Screen Is Off", isOn: $dashboard.screenOffStreamingEnabled)
-                    LabeledContent("Routing & Map", value: "OSRM + OpenFreeMap")
+                    LabeledContent("Active Map Engine", value: appearance.mapProvider.displayTitle)
                 }
 
                 // Hardware Safety Summary

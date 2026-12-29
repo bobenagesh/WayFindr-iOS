@@ -16,14 +16,15 @@ public struct BikeInboundTelemetry: Equatable, Sendable {
     public var speedKmh: Double = 0.0
     public var rpm: Int = 0
     public var gear: Int = 0
-    public var fuelPercent: Int = 78
-    public var batteryVolts: Double = 14.1
+    public var fuelPercent: Int = 0
+    public var batteryVolts: Double = 0.0
     public var tripKm: Double = 0.0
-    public var odometerKm: Double = 4218.0
+    public var odometerKm: Double = 0.0
     public var lowFuelWarning: Bool = false
     public var highTempWarning: Bool = false
     public var absWarning: Bool = false
-    public var updatedAt: Date = Date()
+    public var hasLiveTelemetry: Bool = false
+    public var updatedAt: Date = .distantPast
 
     public init() {}
 }
@@ -73,9 +74,10 @@ public final class DashTelemetryStore: ObservableObject {
                     let raw = (UInt16(seg.payload[0]) << 8) | UInt16(seg.payload[1])
                     updated.speedKmh = Double(raw) / 10.0
                     telemetryChanged = true
-                case 0x02 where seg.payload.count >= 2: // RPM (UInt16 BE)
+                case 0x02 where seg.payload.count >= 2: // RPM (UInt16 BE, clamped to realistic 0...12000)
                     let raw = (UInt16(seg.payload[0]) << 8) | UInt16(seg.payload[1])
-                    updated.rpm = Int(raw)
+                    updated.rpm = min(12_000, Int(raw))
+                    updated.hasLiveTelemetry = true
                     telemetryChanged = true
                 case 0x03 where !seg.payload.isEmpty: // Gear (0=N, 1..6)
                     updated.gear = Int(seg.payload[0])
@@ -127,7 +129,7 @@ public final class DashTelemetryStore: ObservableObject {
         case 0x0A, 0x14: mapped = (.left, "09 00 \(String(format: "%02X", code)) (LEFT)")
         case 0x09, 0x13: mapped = (.right, "09 00 \(String(format: "%02X", code)) (RIGHT)")
         case 0x05, 0x18: mapped = (.centerTap, "09 00 \(String(format: "%02X", code)) (CENTER)")
-        case 0x12, 0x20: mapped = (.centerLongPress, "09 00 \(String(format: "%02X", code)) (HOLD CENTER)")
+        case 0x08, 0x12, 0x20: mapped = (.homeButton, "09 00 \(String(format: "%02X", code)) (LHS HOME)")
         default:
             lastJoystickLabel = String(format: "09 00 %02X (RAW)", code)
             return

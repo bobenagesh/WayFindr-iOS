@@ -207,33 +207,37 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         ctx.setFillColor(palette.background.cgColor)
         ctx.fill(fullRect)
 
-        // Verified Tripper Dash circular safe area: radius 142 px (284x284 centered)
-        // with 12 px inner margin so all text/cards stay clear of bezel & OEM chrome.
-        let safeDiameter: CGFloat = 284
+        // Real-bike Himalayan 450 upper dome geometry:
+        // The 526x300 H.264 stream fills the entire upper circular dome edge-to-edge down to the OEM Golden Line.
+        let safeDiameter: CGFloat = 290
         let circleRect = CGRect(
             x: (CGFloat(width) - safeDiameter) / 2.0,
-            y: (CGFloat(height) - safeDiameter) / 2.0,
+            y: 4.0,
             width: safeDiameter,
             height: safeDiameter
         )
 
-        switch snapshot.activeScreen {
-        case .navigation:
-            if snapshot.navigation.isNavigating {
-                drawNavigationScreen(in: ctx, circle: circleRect, snapshot: snapshot, palette: palette)
-            } else {
-                drawIdleWallpaperScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
+        if snapshot.isMenuDrawerOpen {
+            drawMenuDrawerScreen(in: ctx, fullRect: fullRect, snapshot: snapshot, palette: palette)
+        } else {
+            switch snapshot.activeScreen {
+            case .navigation:
+                if snapshot.navigation.isNavigating {
+                    drawNavigationScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
+                } else {
+                    drawIdleWallpaperScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
+                }
+            case .music:
+                drawMusicScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
+            case .phone:
+                drawPhoneScreen(in: ctx, circle: circleRect, snapshot: snapshot, palette: palette)
+            case .weather:
+                drawWeatherScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
+            case .obd:
+                drawOBDScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
+            case .tpms:
+                drawTPMSScreen(in: ctx, circle: circleRect, snapshot: snapshot, palette: palette)
             }
-        case .music:
-            drawMusicScreen(in: ctx, circle: circleRect, snapshot: snapshot, palette: palette)
-        case .phone:
-            drawPhoneScreen(in: ctx, circle: circleRect, snapshot: snapshot, palette: palette)
-        case .weather:
-            drawWeatherScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
-        case .obd:
-            drawOBDScreen(in: ctx, circle: circleRect, snapshot: snapshot, palette: palette)
-        case .tpms:
-            drawTPMSScreen(in: ctx, circle: circleRect, snapshot: snapshot, palette: palette)
         }
 
         // Priority Overlay 1: Incoming call banner over any screen
@@ -245,119 +249,201 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         if let alert = snapshot.highestTPMSAlert {
             drawTPMSFlashOverlay(in: ctx, circle: circleRect, alert: alert, flashOn: snapshot.flashPhaseOn)
         } else {
-            // Smooth fluid RPM edge indicator ring (exponentially smoothed across frames)
-            let targetRPM = snapshot.obd.rpm > 0 ? snapshot.obd.rpm : Double(snapshot.bike.rpm)
-            displayedRPM += (targetRPM - displayedRPM) * 0.28
-            drawRPMEdgeIndicatorRing(in: ctx, circle: circleRect, rpm: displayedRPM, flashOn: snapshot.flashPhaseOn, trackColor: palette.rpmTrack)
+            // Live vehicle RPM strictly from OBD-II (when connected) or live bike telemetry; 0 when disconnected.
+            let liveVehicleRPM: Double
+            if snapshot.obd.isConnected {
+                liveVehicleRPM = snapshot.obd.rpm
+            } else if snapshot.bike.hasLiveTelemetry {
+                liveVehicleRPM = Double(snapshot.bike.rpm)
+            } else {
+                liveVehicleRPM = 0.0
+            }
+            if liveVehicleRPM <= 1.0 {
+                displayedRPM = 0.0
+            } else {
+                displayedRPM += (liveVehicleRPM - displayedRPM) * 0.28
+            }
+            drawRPMEdgeIndicatorRing(in: ctx, fullRect: fullRect, rpm: displayedRPM, flashOn: snapshot.flashPhaseOn, trackColor: palette.rpmTrack)
         }
     }
 
-    // MARK: 1. Navigation Screen (Dark OLED)
+    // MARK: 0. Dash Menu Drawer (Opened via LHS Handlebar Home Button)
 
-    private func drawNavigationScreen(in ctx: CGContext, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
-        let nav = snapshot.navigation
-
-        // Top header: GPS dot + screen name + OSM speed limit badge (inset clear of RPM edge ring)
-        let gpsColor: UIColor = (nav.gpsAccuracyMeters ?? 99) <= 15
-            ? UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1)
-            : UIColor(red: 0.98, green: 0.57, blue: 0.24, alpha: 1)
-        ctx.setFillColor(gpsColor.cgColor)
-        ctx.fillEllipse(in: CGRect(x: circle.midX - 42, y: circle.minY + 30, width: 7, height: 7))
-
-        drawCenteredText(
-            nav.isOffRoute ? "RECALCULATING" : "NAVIGATION",
-            y: circle.minY + 26,
-            circle: circle,
-            font: MargTypography.uiPoppins(10.5, weight: .semibold),
-            color: nav.isOffRoute ? UIColor.systemOrange : palette.accentBlue
+    private func drawMenuDrawerScreen(in ctx: CGContext, fullRect: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
+        let screens = TripperDashScreen.allCases
+        drawText(
+            "MENU  •  SELECT FUNCTION",
+            in: CGRect(x: 0, y: 24, width: fullRect.width, height: 16),
+            font: MargTypography.uiPoppins(10.5, weight: .bold),
+            color: palette.accentBlue,
+            alignment: .center
         )
 
+        let tileW: CGFloat = 104
+        let tileH: CGFloat = 56
+        let gapX: CGFloat = 10
+        let gapY: CGFloat = 10
+        let totalW = tileW * 3 + gapX * 2
+        let startX = (fullRect.width - totalW) / 2.0
+        let startY: CGFloat = 68
+
+        for (idx, screen) in screens.enumerated() {
+            let col = idx % 3
+            let row = idx / 3
+            let rect = CGRect(
+                x: startX + CGFloat(col) * (tileW + gapX),
+                y: startY + CGFloat(row) * (tileH + gapY),
+                width: tileW,
+                height: tileH
+            )
+            let isSelected = (idx == snapshot.menuCursorIndex)
+            let bg = isSelected ? palette.accentBlue.withAlphaComponent(0.32) : palette.cardFill
+            fillRoundedRect(ctx, rect: rect, radius: 13, color: bg)
+            if isSelected {
+                ctx.setStrokeColor(palette.accentBlue.cgColor)
+                ctx.setLineWidth(2.0)
+                ctx.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 13).cgPath)
+                ctx.strokePath()
+            }
+            drawText(
+                screen.rawValue,
+                in: CGRect(x: rect.minX + 4, y: rect.midY - 9, width: rect.width - 8, height: 18),
+                font: MargTypography.uiPoppins(12.5, weight: .bold),
+                color: palette.primaryText,
+                alignment: .center
+            )
+        }
+
+        drawText(
+            "Arrows: Move  •  Center: Open  •  Home: Nav",
+            in: CGRect(x: 40, y: fullRect.maxY - 34, width: fullRect.width - 80, height: 16),
+            font: MargTypography.uiPoppins(10, weight: .medium),
+            color: palette.mutedText,
+            alignment: .center
+        )
+    }
+
+    // MARK: 1. Navigation Screen (Full Upper-Dome OSM / Google Styled Map + Turn Card + Himalayan 450)
+
+    private func drawNavigationScreen(in ctx: CGContext, fullRect: CGRect, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
+        let nav = snapshot.navigation
+        let isGoogle = (snapshot.mapProvider == .googleMaps)
+
+        // 1. Full-bleed styled vector map canvas across 526x300 (OSM vs Google palette)
+        let mapBg: UIColor
+        let roadColor: UIColor
+        let routeColor: UIColor
+        if snapshot.isLightTheme {
+            mapBg = isGoogle
+                ? UIColor(red: 0.94, green: 0.95, blue: 0.94, alpha: 1)
+                : UIColor(red: 0.95, green: 0.96, blue: 0.98, alpha: 1)
+            roadColor = isGoogle
+                ? UIColor(red: 1.0, green: 0.92, blue: 0.65, alpha: 1)
+                : UIColor(red: 0.82, green: 0.86, blue: 0.91, alpha: 1)
+            routeColor = isGoogle
+                ? UIColor(red: 0.10, green: 0.45, blue: 0.91, alpha: 1)
+                : UIColor(red: 0.01, green: 0.52, blue: 0.78, alpha: 1)
+        } else {
+            mapBg = isGoogle
+                ? UIColor(red: 0.11, green: 0.14, blue: 0.18, alpha: 1)
+                : UIColor(red: 0.05, green: 0.08, blue: 0.13, alpha: 1)
+            roadColor = isGoogle
+                ? UIColor(red: 0.22, green: 0.27, blue: 0.34, alpha: 1)
+                : UIColor(red: 0.12, green: 0.17, blue: 0.25, alpha: 1)
+            routeColor = isGoogle
+                ? UIColor(red: 0.26, green: 0.52, blue: 0.96, alpha: 1)
+                : UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1)
+        }
+        ctx.setFillColor(mapBg.cgColor)
+        ctx.fill(fullRect)
+
+        // Secondary road network lines across full 526x300 upper dome
+        ctx.saveGState()
+        ctx.setStrokeColor(roadColor.cgColor)
+        ctx.setLineCap(.round)
+        ctx.setLineWidth(10)
+        ctx.move(to: CGPoint(x: 28, y: 280)); ctx.addLine(to: CGPoint(x: 185, y: 178)); ctx.addLine(to: CGPoint(x: 350, y: 160)); ctx.addLine(to: CGPoint(x: 505, y: 220))
+        ctx.strokePath()
+        ctx.setLineWidth(7)
+        ctx.move(to: CGPoint(x: 74, y: 62)); ctx.addLine(to: CGPoint(x: 214, y: 132)); ctx.addLine(to: CGPoint(x: 263, y: 298))
+        ctx.move(to: CGPoint(x: 458, y: 46)); ctx.addLine(to: CGPoint(x: 332, y: 144)); ctx.addLine(to: CGPoint(x: 392, y: 296))
+        ctx.strokePath()
+
+        // Active glowing route polyline leading into next turn direction
+        let turnOffsetX: CGFloat
+        switch nav.maneuverDirection {
+        case .left, .slightLeft, .sharpLeft: turnOffsetX = -110
+        case .right, .slightRight, .sharpRight: turnOffsetX = 110
+        default: turnOffsetX = 0
+        }
+        ctx.setStrokeColor(routeColor.withAlphaComponent(0.28).cgColor)
+        ctx.setLineWidth(14)
+        ctx.setLineJoin(.round)
+        ctx.move(to: CGPoint(x: 263, y: 296))
+        ctx.addLine(to: CGPoint(x: 263, y: 152))
+        ctx.addLine(to: CGPoint(x: 263 + turnOffsetX, y: 82))
+        ctx.strokePath()
+        ctx.setStrokeColor(routeColor.cgColor)
+        ctx.setLineWidth(6.5)
+        ctx.move(to: CGPoint(x: 263, y: 296))
+        ctx.addLine(to: CGPoint(x: 263, y: 152))
+        ctx.addLine(to: CGPoint(x: 263 + turnOffsetX, y: 82))
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // 2. Compact Top Turn Card + OSM Speed Limit Sign + Map Provider Badge
+        let cardRect = CGRect(x: 112, y: 28, width: 302, height: 56)
+        fillRoundedRect(ctx, rect: cardRect, radius: 18, color: UIColor.black.withAlphaComponent(0.76))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.16).cgColor)
+        ctx.setLineWidth(1.0)
+        ctx.addPath(UIBezierPath(roundedRect: cardRect, cornerRadius: 18).cgPath)
+        ctx.strokePath()
+
+        let arrowText = maneuverArrowGlyph(nav.maneuverDirection)
+        drawText(arrowText, in: CGRect(x: cardRect.minX + 10, y: cardRect.minY + 10, width: 34, height: 36), font: MargTypography.uiPoppins(28, weight: .bold), color: routeColor, alignment: .center)
+
+        let distStr = nav.maneuverDistanceMeters >= 1000
+            ? String(format: "%.1f km", Double(nav.maneuverDistanceMeters) / 1000.0)
+            : "\(nav.maneuverDistanceMeters) m"
+        drawText(distStr, in: CGRect(x: cardRect.minX + 48, y: cardRect.minY + 8, width: 118, height: 22), font: MargTypography.uiPoppins(18, weight: .bold), color: .white, alignment: .left)
+
+        // Provider + GPS tag
+        let provTag = "\(snapshot.mapProvider.rawValue) • \(nav.isOffRoute ? "REROUTE" : "GPS")"
+        drawText(provTag, in: CGRect(x: cardRect.minX + 162, y: cardRect.minY + 12, width: 92, height: 14), font: MargTypography.uiPoppins(9.5, weight: .bold), color: nav.isOffRoute ? .systemOrange : UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1), alignment: .right)
+
+        drawText(nav.instructionText, in: CGRect(x: cardRect.minX + 48, y: cardRect.minY + 32, width: 204, height: 18), font: MargTypography.uiPoppins(12, weight: .semibold), color: UIColor(white: 0.88, alpha: 1), alignment: .left)
+
         if let limit = snapshot.osmRoad.postedSpeedLimitKmh {
-            let badgeRect = CGRect(x: circle.maxX - 84, y: circle.minY + 52, width: 32, height: 32)
+            let badgeRect = CGRect(x: cardRect.maxX - 42, y: cardRect.minY + 11, width: 34, height: 34)
             ctx.setFillColor(UIColor.white.cgColor)
             ctx.fillEllipse(in: badgeRect)
             ctx.setStrokeColor(UIColor.systemRed.cgColor)
             ctx.setLineWidth(3.0)
             ctx.strokeEllipse(in: badgeRect.insetBy(dx: 1.5, dy: 1.5))
-            drawText(
-                "\(limit)",
-                in: CGRect(x: badgeRect.minX, y: badgeRect.minY + 7, width: badgeRect.width, height: 18),
-                font: MargTypography.uiPoppins(12, weight: .bold),
-                color: .black,
-                alignment: .center
-            )
+            drawText("\(limit)", in: CGRect(x: badgeRect.minX, y: badgeRect.minY + 8, width: badgeRect.width, height: 18), font: MargTypography.uiPoppins(12, weight: .bold), color: .black, alignment: .center)
         }
 
-        // Maneuver arrow glyph
-        let arrowText = maneuverArrowGlyph(nav.maneuverDirection)
-        drawCenteredText(
-            arrowText,
-            y: circle.minY + 52,
-            circle: circle,
-            font: MargTypography.uiPoppins(42, weight: .bold),
-            color: palette.primaryText
-        )
-
-        // Distance to turn
-        let distStr = nav.maneuverDistanceMeters >= 1000
-            ? String(format: "%.1f km", Double(nav.maneuverDistanceMeters) / 1000.0)
-            : "\(nav.maneuverDistanceMeters) m"
-        drawCenteredText(
-            distStr,
-            y: circle.minY + 102,
-            circle: circle,
-            font: MargTypography.uiPoppins(28, weight: .bold),
-            color: palette.primaryText
-        )
-
-        // Road Hazard Alert Pill (Speed Camera / Speed Bump / Traffic)
+        // 3. Road Hazard Alert Pill (Speed Camera / Speed Bump / Traffic)
         if let hazard = nav.activeRoadAlert {
-            let alertRect = CGRect(x: circle.minX + 30, y: circle.minY + 136, width: circle.width - 60, height: 24)
+            let alertRect = CGRect(x: 138, y: 92, width: 250, height: 24)
             let bgColor: UIColor
             let fgColor: UIColor
             let prefix: String
             switch hazard.kind {
-            case .speedCamera:
-                bgColor = UIColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 0.95)
-                fgColor = .white
-                prefix = "CAM"
-            case .speedBump:
-                bgColor = UIColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 0.95)
-                fgColor = .black
-                prefix = "BUMP"
-            case .traffic:
-                bgColor = UIColor(red: 0.92, green: 0.35, blue: 0.05, alpha: 0.95)
-                fgColor = .white
-                prefix = "TRAFFIC"
+            case .speedCamera: bgColor = UIColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 0.95); fgColor = .white; prefix = "CAM"
+            case .speedBump: bgColor = UIColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 0.95); fgColor = .black; prefix = "BUMP"
+            case .traffic: bgColor = UIColor(red: 0.92, green: 0.35, blue: 0.05, alpha: 0.95); fgColor = .white; prefix = "TRAFFIC"
             }
             fillRoundedRect(ctx, rect: alertRect, radius: 12, color: bgColor)
-            let text = "\(prefix) \(hazard.distanceMeters)m • \(hazard.label)"
-            drawText(
-                text,
-                in: alertRect.offsetBy(dx: 0, dy: 4),
-                font: MargTypography.uiPoppins(10, weight: .bold),
-                color: fgColor,
-                alignment: .center
-            )
+            drawText("\(prefix) \(hazard.distanceMeters)m • \(hazard.label)", in: alertRect.offsetBy(dx: 0, dy: 4), font: MargTypography.uiPoppins(10, weight: .bold), color: fgColor, alignment: .center)
         }
 
-        // Bottom instruction banner
-        let bannerRect = CGRect(x: circle.minX + 20, y: circle.minY + 162, width: circle.width - 40, height: 36)
-        fillRoundedRect(ctx, rect: bannerRect, radius: 11, color: palette.cardFill)
-        drawText(
-            nav.instructionText,
-            in: bannerRect.insetBy(dx: 10, dy: 5),
-            font: MargTypography.uiPoppins(11.5, weight: .semibold),
-            color: palette.primaryText,
-            alignment: .center
-        )
-
-        // Switchable Rider Marker (Himalayan 450 PNG sprite or Classic Navigation Arrow)
-        let markerCenterY = circle.maxY - 58
+        // 4. Switchable Rider Marker (Himalayan 450 PNG sprite or Classic Navigation Arrow)
+        let markerCenterY: CGFloat = 206
         if snapshot.navigationMarker == .himalayan450, let bikeCG = himalayanMarkerImage {
-            let bikeH: CGFloat = 40
+            let bikeH: CGFloat = 68
             let bikeW: CGFloat = bikeH * (CGFloat(bikeCG.width) / max(1, CGFloat(bikeCG.height)))
-            let bikeRect = CGRect(x: circle.midX - bikeW / 2, y: markerCenterY - bikeH / 2, width: bikeW, height: bikeH)
+            let bikeRect = CGRect(x: fullRect.midX - bikeW / 2, y: markerCenterY - bikeH / 2, width: bikeW, height: bikeH)
             ctx.saveGState()
             ctx.translateBy(x: 0, y: bikeRect.minY + bikeRect.maxY)
             ctx.scaleBy(x: 1, y: -1)
@@ -365,33 +451,29 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             ctx.restoreGState()
         } else {
             ctx.saveGState()
-            ctx.setFillColor(palette.accentBlue.cgColor)
-            ctx.move(to: CGPoint(x: circle.midX, y: markerCenterY - 12))
-            ctx.addLine(to: CGPoint(x: circle.midX - 10, y: markerCenterY + 10))
-            ctx.addLine(to: CGPoint(x: circle.midX, y: markerCenterY + 5))
-            ctx.addLine(to: CGPoint(x: circle.midX + 10, y: markerCenterY + 10))
+            ctx.setFillColor(routeColor.cgColor)
+            ctx.move(to: CGPoint(x: fullRect.midX, y: markerCenterY - 14))
+            ctx.addLine(to: CGPoint(x: fullRect.midX - 12, y: markerCenterY + 12))
+            ctx.addLine(to: CGPoint(x: fullRect.midX, y: markerCenterY + 6))
+            ctx.addLine(to: CGPoint(x: fullRect.midX + 12, y: markerCenterY + 12))
             ctx.closePath()
             ctx.fillPath()
             ctx.restoreGState()
         }
 
-        // ETA & Remaining Distance footer
-        let footer = String(format: "%.1f km • %@ • %d min", nav.remainingDistanceKm, nav.etaText, nav.durationRemainingMin)
-        drawCenteredText(
-            footer,
-            y: circle.maxY - 34,
-            circle: circle,
-            font: MargTypography.uiPoppins(10.5, weight: .medium),
-            color: palette.secondaryText
-        )
+        // 5. Compact ETA Pill right above the OEM Golden Line
+        let etaRect = CGRect(x: 146, y: fullRect.maxY - 32, width: 234, height: 22)
+        fillRoundedRect(ctx, rect: etaRect, radius: 11, color: UIColor.black.withAlphaComponent(0.72))
+        let footer = String(format: "%.1f km • ETA %@ • %d min", nav.remainingDistanceKm, nav.etaText, nav.durationRemainingMin)
+        drawText(footer, in: etaRect.offsetBy(dx: 0, dy: 4), font: MargTypography.uiPoppins(11, weight: .semibold), color: .white, alignment: .center)
     }
 
-    // MARK: 1b. Idle Dash Wallpaper (Full-Bleed 526x300 Custom Photo or Dynamic Road)
+    // MARK: 1b. Idle Dash Wallpaper (Clean Photo / Road — Zero Duplicate Speed)
 
     private func drawIdleWallpaperScreen(in ctx: CGContext, fullRect: CGRect, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
         let usePhotoOverlay = (snapshot.idleWallpaperMode == .customPhoto && snapshot.idleWallpaperCGImage != nil)
         let primaryText: UIColor = usePhotoOverlay ? .white : palette.primaryText
-        let secondaryText: UIColor = usePhotoOverlay ? UIColor(white: 0.85, alpha: 1) : palette.secondaryText
+        let secondaryText: UIColor = usePhotoOverlay ? UIColor(white: 0.90, alpha: 1) : palette.secondaryText
 
         if snapshot.idleWallpaperMode == .customPhoto, let img = snapshot.idleWallpaperCGImage {
             let imgW = CGFloat(img.width)
@@ -411,52 +493,32 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             ctx.scaleBy(x: 1, y: -1)
             ctx.draw(img, in: drawRect)
             ctx.restoreGState()
-            ctx.setFillColor(UIColor.black.withAlphaComponent(0.42).cgColor)
+            ctx.setFillColor(UIColor.black.withAlphaComponent(0.32).cgColor)
             ctx.fill(fullRect)
         } else {
             let topColor: UIColor = snapshot.isLightTheme
                 ? UIColor(red: 0.84, green: 0.91, blue: 0.98, alpha: 1)
                 : UIColor(red: 0.05, green: 0.11, blue: 0.22, alpha: 1)
-            let bottomColor = palette.background
-            if let grad = CGGradient(
-                colorsSpace: colorSpace,
-                colors: [topColor.cgColor, bottomColor.cgColor] as CFArray,
-                locations: [0.0, 1.0]
-            ) {
-                ctx.drawLinearGradient(
-                    grad,
-                    start: CGPoint(x: fullRect.midX, y: fullRect.minY),
-                    end: CGPoint(x: fullRect.midX, y: fullRect.maxY),
-                    options: []
-                )
+            if let grad = CGGradient(colorsSpace: colorSpace, colors: [topColor.cgColor, palette.background.cgColor] as CFArray, locations: [0.0, 1.0]) {
+                ctx.drawLinearGradient(grad, start: CGPoint(x: fullRect.midX, y: fullRect.minY), end: CGPoint(x: fullRect.midX, y: fullRect.maxY), options: [])
             }
-            ctx.setStrokeColor(palette.mutedText.withAlphaComponent(0.35).cgColor)
-            ctx.setLineWidth(2)
-            ctx.move(to: CGPoint(x: circle.midX - 10, y: circle.midY + 20))
-            ctx.addLine(to: CGPoint(x: circle.minX + 40, y: fullRect.maxY))
-            ctx.move(to: CGPoint(x: circle.midX + 10, y: circle.midY + 20))
-            ctx.addLine(to: CGPoint(x: circle.maxX - 40, y: fullRect.maxY))
-            ctx.strokePath()
         }
 
         let timeFmt = DateFormatter()
         timeFmt.dateFormat = "HH:mm"
-        drawCenteredText(timeFmt.string(from: snapshot.timestamp), y: circle.minY + 46, circle: circle, font: MargTypography.uiPoppins(40, weight: .bold), color: primaryText)
-        drawCenteredText("\(Int(snapshot.weather.temperatureC.rounded()))°C • \(snapshot.weather.conditionLabel)", y: circle.minY + 102, circle: circle, font: MargTypography.uiPoppins(13, weight: .medium), color: secondaryText)
-        let spd = Int((snapshot.bike.speedKmh > 0 ? snapshot.bike.speedKmh : snapshot.obd.speedKmh).rounded())
-        drawCenteredText("\(spd) km/h", y: circle.minY + 150, circle: circle, font: MargTypography.uiPoppins(28, weight: .bold), color: UIColor(red: 0.09, green: 0.64, blue: 0.29, alpha: 1))
-        drawCenteredText("SAARATHI READY", y: circle.maxY - 56, circle: circle, font: MargTypography.uiPoppins(11, weight: .semibold), color: secondaryText)
+        drawCenteredText(timeFmt.string(from: snapshot.timestamp), y: 56, circle: circle, font: MargTypography.uiPoppins(46, weight: .bold), color: primaryText)
+        drawCenteredText("\(Int(snapshot.weather.temperatureC.rounded()))°C • \(snapshot.weather.conditionLabel)", y: 118, circle: circle, font: MargTypography.uiPoppins(14, weight: .semibold), color: secondaryText)
+        drawCenteredText("SAARATHI READY", y: fullRect.maxY - 38, circle: circle, font: MargTypography.uiPoppins(11, weight: .semibold), color: secondaryText)
     }
 
-    // MARK: 2. Music Screen (Title, Album, Artist + Album-Art Projection)
+    // MARK: 2. Music Screen (Full-Width Upper Dome + Crisp Vector Controls + Live Volume)
 
-    private func drawMusicScreen(in ctx: CGContext, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
-        drawCenteredText("MUSIC", y: circle.minY + 18, circle: circle, font: MargTypography.uiPoppins(11, weight: .semibold), color: palette.accentBlue)
+    private func drawMusicScreen(in ctx: CGContext, fullRect: CGRect, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
+        drawText("MUSIC", in: CGRect(x: 0, y: 24, width: fullRect.width, height: 16), font: MargTypography.uiPoppins(11, weight: .bold), color: palette.accentBlue, alignment: .center)
 
-        let artRect = CGRect(x: circle.midX - 43, y: circle.minY + 42, width: 86, height: 86)
+        let artRect = CGRect(x: 92, y: 66, width: 108, height: 108)
         ctx.saveGState()
-        let artPath = UIBezierPath(roundedRect: artRect, cornerRadius: 14).cgPath
-        ctx.addPath(artPath)
+        ctx.addPath(UIBezierPath(roundedRect: artRect, cornerRadius: 16).cgPath)
         ctx.clip()
         if let art = snapshot.albumArtCGImage {
             ctx.translateBy(x: 0, y: artRect.minY + artRect.maxY)
@@ -465,22 +527,40 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         } else {
             ctx.setFillColor(palette.cardFill.cgColor)
             ctx.fill(artRect)
-            drawText("♫", in: CGRect(x: artRect.minX, y: artRect.minY + 20, width: artRect.width, height: 44), font: MargTypography.uiPoppins(36, weight: .bold), color: palette.accentBlue, alignment: .center)
+            drawText("♫", in: CGRect(x: artRect.minX, y: artRect.minY + 30, width: artRect.width, height: 48), font: MargTypography.uiPoppins(40, weight: .bold), color: palette.accentBlue, alignment: .center)
         }
         ctx.restoreGState()
 
+        let textX: CGFloat = 216
+        let textW: CGFloat = 232
         let title = snapshot.media.title.isEmpty ? "No Track Playing" : snapshot.media.title
         let artist = snapshot.media.artist.isEmpty ? "Select Music on Phone" : snapshot.media.artist
         let album = snapshot.media.album
 
-        drawCenteredText(title, y: circle.minY + 140, circle: circle, font: MargTypography.uiPoppins(17, weight: .bold), color: palette.primaryText)
-        drawCenteredText(artist, y: circle.minY + 165, circle: circle, font: MargTypography.uiPoppins(13, weight: .medium), color: palette.secondaryText)
+        drawText(title, in: CGRect(x: textX, y: 78, width: textW, height: 26), font: MargTypography.uiPoppins(18, weight: .bold), color: palette.primaryText, alignment: .left)
+        drawText(artist, in: CGRect(x: textX, y: 108, width: textW, height: 20), font: MargTypography.uiPoppins(14, weight: .semibold), color: palette.secondaryText, alignment: .left)
         if !album.isEmpty {
-            drawCenteredText(album, y: circle.minY + 186, circle: circle, font: MargTypography.uiPoppins(11, weight: .regular), color: palette.mutedText)
+            drawText(album, in: CGRect(x: textX, y: 132, width: textW, height: 18), font: MargTypography.uiPoppins(11.5, weight: .regular), color: palette.mutedText, alignment: .left)
         }
 
-        let playIcon = snapshot.media.isPlaying ? "❚❚" : "▶"
-        drawCenteredText("◀ Prev   \(playIcon)   Next ▶", y: circle.maxY - 56, circle: circle, font: MargTypography.uiPoppins(12, weight: .semibold), color: UIColor(red: 0.09, green: 0.64, blue: 0.29, alpha: 1))
+        // Crisp text/vector controls (zero blue iOS emoji boxes) + live volume pill
+        let barY: CGFloat = 210
+        let prevRect = CGRect(x: 104, y: barY, width: 72, height: 28)
+        let playRect = CGRect(x: 186, y: barY, width: 68, height: 28)
+        let nextRect = CGRect(x: 264, y: barY, width: 72, height: 28)
+        let volRect = CGRect(x: 346, y: barY, width: 78, height: 28)
+
+        fillRoundedRect(ctx, rect: prevRect, radius: 14, color: palette.cardFill)
+        fillRoundedRect(ctx, rect: playRect, radius: 14, color: UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1))
+        fillRoundedRect(ctx, rect: nextRect, radius: 14, color: palette.cardFill)
+        fillRoundedRect(ctx, rect: volRect, radius: 14, color: palette.accentBlue.withAlphaComponent(0.20))
+
+        drawText("< Prev", in: prevRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(11, weight: .bold), color: palette.primaryText, alignment: .center)
+        drawText(snapshot.media.isPlaying ? "Pause" : "Play", in: playRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(11, weight: .bold), color: .black, alignment: .center)
+        drawText("Next >", in: nextRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(11, weight: .bold), color: palette.primaryText, alignment: .center)
+        drawText("Vol \(snapshot.volumePercent)%", in: volRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(10.5, weight: .bold), color: palette.accentBlue, alignment: .center)
+
+        drawText("Up/Down: Volume  •  Left/Right: Song  •  Home: Menu", in: CGRect(x: 40, y: fullRect.maxY - 30, width: fullRect.width - 80, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
     }
 
     // MARK: 3. Phone Screen (Caller Info + Joystick Up/Down Hints)
@@ -701,44 +781,51 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         }
     }
 
-    // MARK: 5. OBD-II & OSM Maps Vehicle Telemetry Screen
+    // MARK: 5. OBD-II & OSM Maps Vehicle Telemetry Screen (Zero When OBD Disconnected)
 
-    private func drawOBDScreen(in ctx: CGContext, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
-        drawCenteredText("OBD-II", y: circle.minY + 18, circle: circle, font: MargTypography.uiPoppins(11, weight: .semibold), color: palette.accentBlue)
+    private func drawOBDScreen(in ctx: CGContext, fullRect: CGRect, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
+        let connected = snapshot.obd.isConnected
+        let header = connected ? "OBD-II  •  CONNECTED" : "OBD-II  •  NOT CONNECTED"
+        drawText(header, in: CGRect(x: 0, y: 24, width: fullRect.width, height: 16), font: MargTypography.uiPoppins(11, weight: .bold), color: connected ? UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1) : palette.mutedText, alignment: .center)
 
-        let rpm = snapshot.obd.rpm > 0 ? snapshot.obd.rpm : Double(snapshot.bike.rpm)
+        let rpm = connected ? snapshot.obd.rpm : 0
+        let coolant = connected ? snapshot.obd.coolantTempC : 0
+        let batt = connected ? snapshot.obd.batteryVoltage : 0
+        let throttle = connected ? snapshot.obd.throttlePercent : 0
+        let fuel = connected ? snapshot.obd.fuelLevelPercent : 0
+
         let rpmColor: UIColor = rpm >= 7500
             ? UIColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 1)
             : (rpm >= 4700 ? UIColor(red: 0.92, green: 0.35, blue: 0.05, alpha: 1) : palette.primaryText)
 
-        drawCenteredText("\(Int(rpm)) RPM", y: circle.minY + 48, circle: circle, font: MargTypography.uiPoppins(28, weight: .bold), color: rpmColor)
-        drawCenteredText("Coolant \(Int(snapshot.obd.coolantTempC))°C  •  \(String(format: "%.1fV", snapshot.obd.batteryVoltage))", y: circle.minY + 94, circle: circle, font: MargTypography.uiPoppins(13, weight: .semibold), color: palette.secondaryText)
-        drawCenteredText("Throttle \(Int(snapshot.obd.throttlePercent))%  •  Fuel \(Int(snapshot.obd.fuelLevelPercent))%", y: circle.minY + 120, circle: circle, font: MargTypography.uiPoppins(12, weight: .medium), color: palette.mutedText)
+        drawText("\(Int(rpm)) RPM", in: CGRect(x: 0, y: 52, width: fullRect.width, height: 34), font: MargTypography.uiPoppins(28, weight: .bold), color: rpmColor, alignment: .center)
+        drawText("Coolant \(Int(coolant))°C  •  \(String(format: "%.1fV", batt))  •  Thr \(Int(throttle))%  •  Fuel \(Int(fuel))%", in: CGRect(x: 40, y: 96, width: fullRect.width - 80, height: 20), font: MargTypography.uiPoppins(12.5, weight: .semibold), color: palette.secondaryText, alignment: .center)
 
-        let osmRect = CGRect(x: circle.minX + 26, y: circle.minY + 154, width: circle.width - 52, height: 68)
-        fillRoundedRect(ctx, rect: osmRect, radius: 12, color: palette.cardFill)
+        let osmRect = CGRect(x: 92, y: 140, width: fullRect.width - 184, height: 74)
+        fillRoundedRect(ctx, rect: osmRect, radius: 14, color: palette.cardFill)
         let limitStr = snapshot.osmRoad.postedSpeedLimitKmh.map { "\($0) km/h" } ?? "--"
-        drawText("OSM: \(snapshot.osmRoad.roadName) • Max \(limitStr)", in: CGRect(x: osmRect.minX + 8, y: osmRect.minY + 8, width: osmRect.width - 16, height: 18), font: MargTypography.uiPoppins(11, weight: .semibold), color: UIColor(red: 0.09, green: 0.64, blue: 0.29, alpha: 1), alignment: .center)
-        drawText("\(snapshot.osmRoad.roadSurface) • Elev \(snapshot.osmRoad.elevationMeters)m", in: CGRect(x: osmRect.minX + 8, y: osmRect.minY + 28, width: osmRect.width - 16, height: 16), font: MargTypography.uiPoppins(11, weight: .medium), color: palette.primaryText, alignment: .center)
-        if let fuel = snapshot.osmRoad.nearestFuelLabel {
-            drawText(fuel, in: CGRect(x: osmRect.minX + 8, y: osmRect.minY + 46, width: osmRect.width - 16, height: 16), font: MargTypography.uiPoppins(10, weight: .regular), color: palette.mutedText, alignment: .center)
+        drawText("OSM: \(snapshot.osmRoad.roadName) • Max \(limitStr)", in: CGRect(x: osmRect.minX + 8, y: osmRect.minY + 10, width: osmRect.width - 16, height: 18), font: MargTypography.uiPoppins(11.5, weight: .semibold), color: UIColor(red: 0.09, green: 0.64, blue: 0.29, alpha: 1), alignment: .center)
+        drawText("\(snapshot.osmRoad.roadSurface) • Elev \(snapshot.osmRoad.elevationMeters)m", in: CGRect(x: osmRect.minX + 8, y: osmRect.minY + 32, width: osmRect.width - 16, height: 16), font: MargTypography.uiPoppins(11, weight: .medium), color: palette.primaryText, alignment: .center)
+        if let fuelPoi = snapshot.osmRoad.nearestFuelLabel {
+            drawText(fuelPoi, in: CGRect(x: osmRect.minX + 8, y: osmRect.minY + 50, width: osmRect.width - 16, height: 16), font: MargTypography.uiPoppins(10.5, weight: .regular), color: palette.mutedText, alignment: .center)
         }
     }
 
-    // MARK: 6. TPMS Screen (32 PSI Recommended Baseline + Under/Over Alerts)
+    // MARK: 6. TPMS Screen (32 PSI Recommended Baseline + PSI/bar Toggle)
 
     private func drawTPMSScreen(in ctx: CGContext, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
-        drawCenteredText("TPMS", y: circle.minY + 20, circle: circle, font: MargTypography.uiPoppins(11, weight: .semibold), color: palette.accentBlue)
+        let unitLabel = snapshot.showTPMSInBar ? "bar" : "PSI"
+        drawCenteredText("TPMS (\(unitLabel))", y: circle.minY + 24, circle: circle, font: MargTypography.uiPoppins(11, weight: .bold), color: palette.accentBlue)
 
         let leftBox = CGRect(x: circle.minX + 26, y: circle.minY + 72, width: 112, height: 112)
         let rightBox = CGRect(x: circle.midX + 7, y: circle.minY + 72, width: 112, height: 112)
-        drawTPMSCard(in: ctx, rect: leftBox, title: "FRONT", reading: snapshot.frontTPMS, alert: snapshot.frontAlert, palette: palette)
-        drawTPMSCard(in: ctx, rect: rightBox, title: "REAR", reading: snapshot.rearTPMS, alert: snapshot.rearAlert, palette: palette)
+        drawTPMSCard(in: ctx, rect: leftBox, title: "FRONT", reading: snapshot.frontTPMS, alert: snapshot.frontAlert, showBar: snapshot.showTPMSInBar, palette: palette)
+        drawTPMSCard(in: ctx, rect: rightBox, title: "REAR", reading: snapshot.rearTPMS, alert: snapshot.rearAlert, showBar: snapshot.showTPMSInBar, palette: palette)
 
         drawCenteredText("Recommended: \(Int(snapshot.recommendedPSI)) PSI (±2 Normal)", y: circle.maxY - 58, circle: circle, font: MargTypography.uiPoppins(11, weight: .medium), color: palette.mutedText)
     }
 
-    private func drawTPMSCard(in ctx: CGContext, rect: CGRect, title: String, reading: TPMSReading?, alert: TPMSAlertLevel, palette: TFTPalette) {
+    private func drawTPMSCard(in ctx: CGContext, rect: CGRect, title: String, reading: TPMSReading?, alert: TPMSAlertLevel, showBar: Bool, palette: TFTPalette) {
         let accent = tpmsColor(for: alert)
         fillRoundedRect(ctx, rect: rect, radius: 14, color: accent.withAlphaComponent(0.16))
         ctx.setStrokeColor(accent.cgColor)
@@ -747,9 +834,15 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         ctx.strokePath()
 
         drawText(title, in: CGRect(x: rect.minX, y: rect.minY + 10, width: rect.width, height: 16), font: MargTypography.uiPoppins(11, weight: .semibold), color: palette.secondaryText, alignment: .center)
-        let psiStr = reading.map { String(format: "%.1f", $0.pressurePSI) } ?? "--"
-        drawText(psiStr, in: CGRect(x: rect.minX, y: rect.minY + 32, width: rect.width, height: 34), font: MargTypography.uiPoppins(28, weight: .bold), color: accent, alignment: .center)
-        let sub = reading.map { String(format: "PSI • %d°C", Int($0.temperatureC.rounded())) } ?? "Waiting BLE"
+        let valStr: String
+        if let r = reading {
+            valStr = showBar ? String(format: "%.2f", r.pressureBar) : String(format: "%.1f", r.pressurePSI)
+        } else {
+            valStr = "0.0"
+        }
+        drawText(valStr, in: CGRect(x: rect.minX, y: rect.minY + 32, width: rect.width, height: 34), font: MargTypography.uiPoppins(28, weight: .bold), color: accent, alignment: .center)
+        let unit = showBar ? "bar" : "PSI"
+        let sub = reading.map { String(format: "%@ • %d°C", unit, Int($0.temperatureC.rounded())) } ?? "\(unit) • Waiting"
         drawText(sub, in: CGRect(x: rect.minX, y: rect.minY + 76, width: rect.width, height: 16), font: MargTypography.uiPoppins(10, weight: .medium), color: palette.secondaryText, alignment: .center)
     }
 
@@ -780,24 +873,26 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         drawText(txt, in: banner.offsetBy(dx: 0, dy: 4), font: MargTypography.uiPoppins(10, weight: .bold), color: .black, alignment: .center)
     }
 
-    private func drawRPMEdgeIndicatorRing(in ctx: CGContext, circle: CGRect, rpm: Double, flashOn: Bool, trackColor: UIColor) {
+    private func drawRPMEdgeIndicatorRing(in ctx: CGContext, fullRect: CGRect, rpm: Double, flashOn: Bool, trackColor: UIColor) {
         let maxRPM = 9000.0
         let clamped = max(0.0, min(maxRPM, rpm))
         let frac = clamped / maxRPM
         let isRedline = clamped >= 8000.0
 
-        let center = CGPoint(x: circle.midX, y: circle.midY)
-        let radius = (circle.width / 2.0) - 3.5
-        let startDeg = 135.0
-        let sweepDeg = 270.0
+        // Exact physical Himalayan 450 upper-dome bezel arch (center (263, 263), radius 254):
+        // Sweeps cleanly from 186° (left bezel above Golden Line) over 270° (top center) to 354° (right bezel).
+        let center = CGPoint(x: fullRect.midX, y: 263.0)
+        let radius: CGFloat = 254.0
+        let startDeg = 186.0
+        let sweepDeg = 168.0
         let startRad = CGFloat(startDeg * .pi / 180.0)
         let endTrackRad = CGFloat((startDeg + sweepDeg) * .pi / 180.0)
 
         ctx.saveGState()
         ctx.setLineCap(.round)
 
-        // Subtle continuous background track
-        ctx.setLineWidth(5.5)
+        // Subtle continuous background track hugging the physical bezel
+        ctx.setLineWidth(6.5)
         ctx.setStrokeColor(trackColor.cgColor)
         ctx.addArc(center: center, radius: radius, startAngle: startRad, endAngle: endTrackRad, clockwise: false)
         ctx.strokePath()
@@ -807,18 +902,17 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             return
         }
 
-        // Smooth continuous Green -> Orange (@ 4,700) -> Red (@ 7,500) arc with seamless overlap
+        // Smooth continuous Green -> Orange (@ 4,700) -> Red (@ 7,500) arch with seamless overlap
         let activeSweep = sweepDeg * frac
         let steps = max(24, Int((activeSweep / 1.5).rounded(.up)))
         let alpha: CGFloat = (isRedline && !flashOn) ? 0.45 : 1.0
-        ctx.setLineWidth(6.0)
+        ctx.setLineWidth(7.0)
         ctx.setLineCap(.butt)
 
-        // Rounded start cap
         let sX = center.x + radius * cos(startRad)
         let sY = center.y + radius * sin(startRad)
         ctx.setFillColor(fluidRPMColor(at: 0).withAlphaComponent(alpha).cgColor)
-        ctx.fillEllipse(in: CGRect(x: sX - 3, y: sY - 3, width: 6, height: 6))
+        ctx.fillEllipse(in: CGRect(x: sX - 3.5, y: sY - 3.5, width: 7, height: 7))
 
         for i in 0..<steps {
             let t0 = Double(i) / Double(steps)
@@ -839,9 +933,9 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         let tipY = center.y + radius * sin(tipRad)
         let tipColor = fluidRPMColor(at: frac).withAlphaComponent(alpha)
         ctx.setFillColor(tipColor.withAlphaComponent(0.35).cgColor)
-        ctx.fillEllipse(in: CGRect(x: tipX - 6, y: tipY - 6, width: 12, height: 12))
+        ctx.fillEllipse(in: CGRect(x: tipX - 6.5, y: tipY - 6.5, width: 13, height: 13))
         ctx.setFillColor(UIColor.white.cgColor)
-        ctx.fillEllipse(in: CGRect(x: tipX - 3, y: tipY - 3, width: 6, height: 6))
+        ctx.fillEllipse(in: CGRect(x: tipX - 3.2, y: tipY - 3.2, width: 6.4, height: 6.4))
 
         ctx.restoreGState()
     }

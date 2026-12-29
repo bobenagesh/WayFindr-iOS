@@ -16,14 +16,14 @@ import Network
 public struct OBDLiveSnapshot: Equatable, Sendable {
     public var rpm: Double = 0
     public var speedKmh: Double = 0
-    public var coolantTempC: Double = 84
+    public var coolantTempC: Double = 0
     public var throttlePercent: Double = 0
-    public var intakeAirTempC: Double = 28
-    public var batteryVoltage: Double = 14.1
-    public var fuelLevelPercent: Double = 78
+    public var intakeAirTempC: Double = 0
+    public var batteryVoltage: Double = 0
+    public var fuelLevelPercent: Double = 0
     public var activeDTCs: [String] = []
     public var isConnected: Bool = false
-    public var updatedAt: Date = Date()
+    public var updatedAt: Date = .distantPast
 
     public init() {}
 }
