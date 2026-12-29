@@ -1534,12 +1534,11 @@ public struct WayFindrGarageSheet: View {
 // MARK: - 9. Landscape-First Dual-Viewport Cockpit Root View
 
 public struct WayFindrCockpitRootView: View {
-    @ObservedObject public var mapCoordinator: MapCoordinator
-    /// Deliberately NOT `@ObservedObject`: the coordinator publishes OBD/simulator/TPMS frames
-    /// every ~120 ms, which used to re-evaluate this entire ~700-line cockpit body (both layouts,
-    /// Liquid Glass surfaces, action deck) ~8+ times per second. High-frequency telemetry is now
-    /// observed only by the small `WayFindrLive*` leaf views; the root tracks the few low-frequency
-    /// flags it needs via de-duplicated `onReceive` subscriptions below.
+    /// Deliberately NOT `@ObservedObject`: high-frequency GPS `cameraState` and ~120 ms
+    /// OBD/simulator/TPMS ticks used to re-evaluate this entire ~700-line cockpit root view.
+    /// High-frequency updates are isolated in `WayFindrLive*` leaf views and `WayFindrMapCanvas`;
+    /// the root tracks only low-frequency UI flags via de-duplicated `onReceive` subscriptions.
+    public let mapCoordinator: MapCoordinator
     public let hardwareCoordinator: WayFindrHardwareCoordinator
 
     @State private var liveMotionLocked = false
@@ -1547,6 +1546,10 @@ public struct WayFindrCockpitRootView: View {
     @State private var liveSimulatorMode = false
     @State private var liveReduceShaders = false
     @State private var liveTripperProjecting = false
+    @State private var liveOfflineFailover = false
+    @State private var liveFollowLocked = true
+    @State private var liveActiveEngine: WayFindrMapEngine = .mapLibreOSM
+    @State private var liveMapplsProfile: MapplsRoutingProfile = .biking
     /// Stored as `@State` (not `@StateObject`) so 1 Hz H.264/RTP metric ticks do not re-render
     /// the entire cockpit root; `WayFindrLiveTripperChip` & `WayFindrTripperDashSheet` observe it directly.
     @State private var tripperDash = TripperDashSessionCoordinator()
@@ -1661,6 +1664,18 @@ public struct WayFindrCockpitRootView: View {
         }
         .onReceive(tripperDash.$phase.map(\.isProjecting).removeDuplicates()) { projecting in
             liveTripperProjecting = projecting
+        }
+        .onReceive(mapCoordinator.$isOfflineFailoverActive.removeDuplicates()) { offline in
+            liveOfflineFailover = offline
+        }
+        .onReceive(mapCoordinator.$isFollowLocked.removeDuplicates()) { locked in
+            liveFollowLocked = locked
+        }
+        .onReceive(mapCoordinator.$activeEngine.removeDuplicates()) { engine in
+            liveActiveEngine = engine
+        }
+        .onReceive(mapCoordinator.$mapplsProfile.removeDuplicates()) { profile in
+            liveMapplsProfile = profile
         }
         .sheet(isPresented: $isHardwareSheetPresented) {
             WayFindrHardwareSetupSheet(
@@ -1906,7 +1921,7 @@ public struct WayFindrCockpitRootView: View {
                                 reduceShaders: reduceGlassShaders
                             )
 
-                            if mapCoordinator.isOfflineFailoverActive {
+                            if liveOfflineFailover {
                                 statusChip(
                                     title: "OSM Offline",
                                     systemImage: "wifi.slash",
@@ -2054,7 +2069,7 @@ public struct WayFindrCockpitRootView: View {
                         }
                     }
 
-                    if !mapCoordinator.isFollowLocked {
+                    if !liveFollowLocked {
                         gloveButton(
                             title: "Recenter",
                             systemImage: "location.north.fill",
@@ -2065,10 +2080,10 @@ public struct WayFindrCockpitRootView: View {
                         }
                     }
 
-                    if mapCoordinator.activeEngine == .mappls {
+                    if liveActiveEngine == .mappls {
                         gloveButton(
-                            title: mapCoordinator.mapplsProfile.displayName,
-                            systemImage: mapCoordinator.mapplsProfile == .biking ? "bicycle" : "car.fill",
+                            title: liveMapplsProfile.displayName,
+                            systemImage: liveMapplsProfile == .biking ? "bicycle" : "car.fill",
                             accessibilityHint: "Toggles Mappls two-wheeler and four-wheeler routing"
                         ) {
                             mapCoordinator.toggleMapplsRoutingProfile()

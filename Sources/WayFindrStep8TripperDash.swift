@@ -89,8 +89,8 @@ public extension String {
             }
         }
         return String(scalars)
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
     }
 }
 
@@ -1785,6 +1785,7 @@ public final class TripperDashSessionCoordinator: ObservableObject {
     private let rtpPacketizer = TripperRTPPacketizer()
     private let h264Encoder = TripperH264Encoder()
     private let frameProducer = TripperCockpitFrameProducer()
+    private let renderQueue = DispatchQueue(label: "com.wayfindr.tripper.render", qos: .userInitiated)
     private let rollingSeq = K1GRollingSequence(start: 0)
 
     private var sessionTask: Task<Void, Never>?
@@ -2021,8 +2022,13 @@ public final class TripperDashSessionCoordinator: ObservableObject {
                 } else {
                     targetFPS = data.speedKmh > 2.0 ? K1GConstants.activeFPS : K1GConstants.staticFPS
                 }
-                if let buffer = self.frameProducer.renderFrame(data) {
-                    self.h264Encoder.encode(pixelBuffer: buffer, forceKeyframe: frameIdx == 0)
+                let forceIDR = (frameIdx == 0)
+                let producer = self.frameProducer
+                let encoder = self.h264Encoder
+                self.renderQueue.async {
+                    if let buffer = producer.renderFrame(data) {
+                        encoder.encode(pixelBuffer: buffer, forceKeyframe: forceIDR)
+                    }
                 }
                 frameIdx &+= 1
                 let sleepNs = UInt64(1_000_000_000 / max(1, targetFPS))

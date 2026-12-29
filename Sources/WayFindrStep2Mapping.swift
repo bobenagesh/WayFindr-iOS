@@ -1055,12 +1055,14 @@ public final class MapCoordinator: ObservableObject {
         currentVehicleSpeedKmh = max(0.0, speedKmh)
         guard isFollowLocked else { return }
 
-        cameraState.latitude = coordinate.latitude
-        cameraState.longitude = coordinate.longitude
+        var next = cameraState
+        next.latitude = coordinate.latitude
+        next.longitude = coordinate.longitude
         if heading >= 0 {
-            cameraState.bearing = heading
+            next.bearing = heading
         }
-        currentAdapter.applyCamera(cameraState, animated: true)
+        cameraState = next
+        currentAdapter.applyCamera(next, animated: true)
     }
 
     public func setRoute(_ route: RouteOverlayModel?) {

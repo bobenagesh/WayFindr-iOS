@@ -13,8 +13,10 @@ import SwiftUI
 
 @main
 public struct WayFindrApp: App {
-    @StateObject private var mapCoordinator: MapCoordinator
-    @StateObject private var hardwareCoordinator: WayFindrHardwareCoordinator
+    /// Plain `let` references (not `@StateObject`) so high-frequency OBD/TPMS/GPS ticks never
+    /// re-evaluate the root `App.body` scene; leaf views subscribe directly as needed.
+    private let mapCoordinator: MapCoordinator
+    private let hardwareCoordinator: WayFindrHardwareCoordinator
     private let modelContainer: ModelContainer
 
     public init() {
@@ -29,8 +31,8 @@ public struct WayFindrApp: App {
             hardwareCoordinator: sharedHardware
         )
 
-        _mapCoordinator = StateObject(wrappedValue: sharedMap)
-        _hardwareCoordinator = StateObject(wrappedValue: sharedHardware)
+        self.mapCoordinator = sharedMap
+        self.hardwareCoordinator = sharedHardware
 
         if let persistentContainer = try? WayFindrModelContainerFactory.makeContainer(inMemory: false) {
             self.modelContainer = persistentContainer

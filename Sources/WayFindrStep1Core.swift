@@ -287,8 +287,8 @@ public actor OBDCommandFirewall {
         currentVehicleSpeedKmh: Double
     ) throws -> String {
         let normalized = command.rawCommand
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
             .uppercased()
 
         // Hard-block Mode 04 (Clear DTCs / MIL reset) and raw CAN header/transmit commands
