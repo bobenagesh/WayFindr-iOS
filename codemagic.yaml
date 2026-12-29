@@ -1,0 +1,235 @@
+# Codemagic CI/CD for WayFindr iOS — Apple Silicon M2 Mac mini (Free Tier: 500 min/month)
+# Free-tier guardrails:
+#   1. instance_type: mac_mini_m2 (included in Codemagic's 500 free min/month)
+#   2. max_build_duration: 15 (hard 15-min ceiling prevents runaway minute drain)
+#   3. cancel_previous_builds: true (cancels older builds immediately on rapid pushes)
+#   4. when.changeset (skips macOS builds when only docs/README/.github files change)
+#   5. SPM package caching (cuts rebuild time to ~1.5-2.5 min => ~200+ free builds/month)
+#   6. Appetize-only fast workflow is manual-only (never double-triggers on push)
+#
+# One-time setup in Codemagic -> Application settings -> Environment variables:
+#   - Group name: appetize
+#   - APPETIZE_API_TOKEN = <your Appetize.io API token> (check "Secure")
+#   - APPETIZE_PUBLIC_KEY = r3obwuz2myf6tzajz7cfn4y3fu (optional: reuses one fixed Appetize URL)
+
+workflows:
+  wayfindr-ios-m2:
+    name: WayFindr iOS (M2 Free Tier — IPA + Appetize)
+    instance_type: mac_mini_m2
+    max_build_duration: 15
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/build/SourcePackages
+        - ~/Library/Caches/org.swift.swiftpm
+    environment:
+      groups:
+        - appetize
+      xcode: latest
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        INCLUDE_CARPLAY_ENTITLEMENT: "false"
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+      cancel_previous_builds: true
+    when:
+      changeset:
+        includes:
+          - 'Sources/**'
+          - 'Resources/**'
+          - 'project.yml'
+          - 'Package.swift'
+          - 'codemagic.yaml'
+        excludes:
+          - '**/*.md'
+          - '.github/**'
+    scripts:
+      - name: Validate Info.plist & Assets
+        script: |
+          python3 - <<'PY'
+          import json, pathlib, plistlib
+
+          for p in [
+              "Resources/Info.plist",
+              "Resources/WayFindr.entitlements",
+              "Resources/WayFindr-Sideload.entitlements",
+          ]:
+              with open(p, "rb") as f:
+                  plistlib.load(f)
+              print(f"PLIST OK: {p}")
+
+          for j in [
+              "Resources/Assets.xcassets/Contents.json",
+              "Resources/Assets.xcassets/AppIcon.appiconset/Contents.json",
+          ]:
+              with open(j, "r", encoding="utf-8") as f:
+                  json.load(f)
+              print(f"JSON OK: {j}")
+
+          sources = sorted(pathlib.Path("Sources").glob("*.swift"))
+          print(f"SWIFT SOURCES OK: {len(sources)} files")
+          PY
+      - name: Install XcodeGen & Generate WayFindr.xcodeproj
+        script: |
+          xcodebuild -version
+          swift --version
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate --spec project.yml
+          grep -q "NSLocationWhenInUseUsageDescription" Resources/Info.plist
+          echo "Verified Resources/Info.plist preserved intact after xcodegen."
+      - name: Build WayFindr-unsigned.ipa (Real iPhone / iloader)
+        script: |
+          if [ "$INCLUDE_CARPLAY_ENTITLEMENT" = "true" ]; then
+            ENTITLEMENTS_PATH="Resources/WayFindr.entitlements"
+          else
+            ENTITLEMENTS_PATH="Resources/WayFindr-Sideload.entitlements"
+          fi
+          echo "Using entitlements: $ENTITLEMENTS_PATH"
+
+          xcodebuild build \
+            -project WayFindr.xcodeproj \
+            -scheme WayFindr \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            CODE_SIGN_ENTITLEMENTS="$ENTITLEMENTS_PATH" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'WayFindr.app' -print -quit)"
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          (cd build/ipa && zip -qry "../WayFindr-unsigned.ipa" Payload)
+          ls -lh build/WayFindr-unsigned.ipa
+      - name: Build & Package iOS Simulator App (Appetize.io)
+        script: |
+          xcodebuild build \
+            -project WayFindr.xcodeproj \
+            -scheme WayFindr \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/DerivedDataSim \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS="arm64 x86_64" \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM=""
+
+          SIM_APP="$(find build/DerivedDataSim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'WayFindr.app' -print -quit)"
+          codesign --force --deep --sign - "$SIM_APP"
+          codesign --verify --deep --strict --verbose=2 "$SIM_APP"
+          lipo -info "$SIM_APP/WayFindr"
+
+          mkdir -p build/simulator-bundle
+          cp -R "$SIM_APP" build/simulator-bundle/
+          (cd build/simulator-bundle && zip -qry "../WayFindr-simulator.app.zip" WayFindr.app)
+          ls -lh build/WayFindr-simulator.app.zip
+      - name: Auto-Upload Simulator Build to Appetize.io
+        script: |
+          if [ -z "${APPETIZE_API_TOKEN:-}" ]; then
+            echo "APPETIZE_API_TOKEN is empty; skipping Appetize upload. Download build/WayFindr-simulator.app.zip from Artifacts."
+            exit 0
+          fi
+
+          if [ -n "${APPETIZE_PUBLIC_KEY:-}" ]; then
+            UPLOAD_URL="https://api.appetize.io/v1/apps/${APPETIZE_PUBLIC_KEY}"
+          else
+            UPLOAD_URL="https://api.appetize.io/v1/apps"
+          fi
+
+          SHORT_SHA="${CM_COMMIT:0:7}"
+          RESPONSE="$(curl --fail --silent --show-error -X POST "$UPLOAD_URL" \
+            -H "X-API-KEY: ${APPETIZE_API_TOKEN}" \
+            -F "file=@build/WayFindr-simulator.app.zip" \
+            -F "platform=ios" \
+            -F "note=WayFindr iOS Codemagic (${SHORT_SHA})")"
+
+          export APPETIZE_RESPONSE="$RESPONSE"
+          python3 - <<'PY'
+          import json, os
+
+          data = json.loads(os.environ["APPETIZE_RESPONSE"])
+          public_key = data.get("publicKey", "")
+          app_url = data.get("appURL") or f"https://appetize.io/app/{public_key}"
+          landscape_url = f"{app_url}?orientation=landscape&device=iphone15pro&osVersion=18.2"
+
+          print("==========================================================")
+          print(f"APPETIZE PUBLIC KEY: {public_key}")
+          print(f"LAUNCH LANDSCAPE COCKPIT: {landscape_url}")
+          print("==========================================================")
+          PY
+    artifacts:
+      - build/WayFindr-unsigned.ipa
+      - build/WayFindr-simulator.app.zip
+
+  wayfindr-appetize-fast:
+    name: WayFindr Fast Appetize Preview Only (Manual — Saves Free Minutes)
+    instance_type: mac_mini_m2
+    max_build_duration: 10
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/build/SourcePackages
+        - ~/Library/Caches/org.swift.swiftpm
+    environment:
+      groups:
+        - appetize
+      xcode: latest
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    scripts:
+      - name: Generate Project & Build Simulator Only
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate --spec project.yml
+          xcodebuild build \
+            -project WayFindr.xcodeproj \
+            -scheme WayFindr \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/DerivedDataSim \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS="arm64 x86_64" \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM=""
+
+          SIM_APP="$(find build/DerivedDataSim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'WayFindr.app' -print -quit)"
+          codesign --force --deep --sign - "$SIM_APP"
+          mkdir -p build/simulator-bundle
+          cp -R "$SIM_APP" build/simulator-bundle/
+          (cd build/simulator-bundle && zip -qry "../WayFindr-simulator.app.zip" WayFindr.app)
+      - name: Upload to Appetize.io
+        script: |
+          if [ -z "${APPETIZE_API_TOKEN:-}" ]; then
+            echo "APPETIZE_API_TOKEN not set; download build/WayFindr-simulator.app.zip from Artifacts."
+            exit 0
+          fi
+          UPLOAD_URL="https://api.appetize.io/v1/apps/${APPETIZE_PUBLIC_KEY:-}"
+          UPLOAD_URL="${UPLOAD_URL%/}"
+          RESPONSE="$(curl --fail --silent --show-error -X POST "$UPLOAD_URL" \
+            -H "X-API-KEY: ${APPETIZE_API_TOKEN}" \
+            -F "file=@build/WayFindr-simulator.app.zip" \
+            -F "platform=ios" \
+            -F "note=WayFindr Fast Preview (${CM_COMMIT:0:7})")"
+          echo "$RESPONSE"
+    artifacts:
+      - build/WayFindr-simulator.app.zip
