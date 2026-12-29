@@ -187,39 +187,35 @@ public final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplate
     }
 }
 
-extension CarPlaySceneDelegate: @preconcurrency CPMapTemplateDelegate {
-    public nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, panWith direction: CPMapTemplate.PanDirection) {
-        Task { @MainActor [weak self] in
-            switch direction {
-            case .left: self?.mapViewController?.pan(dx: -1, dy: 0)
-            case .right: self?.mapViewController?.pan(dx: 1, dy: 0)
-            case .up: self?.mapViewController?.pan(dx: 0, dy: 1)
-            case .down: self?.mapViewController?.pan(dx: 0, dy: -1)
-            default: break
-            }
+extension CarPlaySceneDelegate: CPMapTemplateDelegate {
+    public func mapTemplate(_ mapTemplate: CPMapTemplate, panWith direction: CPMapTemplate.PanDirection) {
+        switch direction {
+        case .left: mapViewController?.pan(dx: -1, dy: 0)
+        case .right: mapViewController?.pan(dx: 1, dy: 0)
+        case .up: mapViewController?.pan(dx: 0, dy: 1)
+        case .down: mapViewController?.pan(dx: 0, dy: -1)
+        default: break
         }
     }
 
-    public nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {
-        Task { @MainActor in
-            let coord = trip.destination.placemark.coordinate
-            let dest = MargSavedDestination(
-                name: trip.destination.name ?? "CarPlay Destination",
-                subtitle: "CarPlay Route",
-                coordinate: MargCoordinate(latitude: coord.latitude, longitude: coord.longitude)
-            )
-            AppContainer.shared.navigationCoordinator.startNavigation(to: dest)
-        }
+    public func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {
+        let coord = trip.destination.placemark.coordinate
+        let dest = MargSavedDestination(
+            name: trip.destination.name ?? "CarPlay Destination",
+            subtitle: "CarPlay Route",
+            coordinate: MargCoordinate(latitude: coord.latitude, longitude: coord.longitude)
+        )
+        AppContainer.shared.navigationCoordinator.startNavigation(to: dest)
     }
 }
 
-extension CarPlaySceneDelegate: @preconcurrency CPSearchTemplateDelegate {
-    public nonisolated func searchTemplate(
+extension CarPlaySceneDelegate: CPSearchTemplateDelegate {
+    public func searchTemplate(
         _ searchTemplate: CPSearchTemplate,
         updatedSearchText searchText: String,
         completionHandler: @escaping ([CPListItem]) -> Void
     ) {
-        Task { @MainActor in
+        Task {
             let near = AppContainer.shared.navigationCoordinator.currentLocation.map {
                 MargCoordinate(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)
             }
@@ -236,25 +232,23 @@ extension CarPlaySceneDelegate: @preconcurrency CPSearchTemplateDelegate {
         }
     }
 
-    public nonisolated func searchTemplate(
+    public func searchTemplate(
         _ searchTemplate: CPSearchTemplate,
         selectedResult item: CPListItem,
         completionHandler: @escaping () -> Void
     ) {
-        Task { @MainActor [weak self] in
-            if let res = item.userInfo as? MargSearchResult {
-                let dest = MargSavedDestination(name: res.title, subtitle: res.subtitle, coordinate: res.coordinate)
-                AppContainer.shared.destinationStore.addDestination(
-                    name: res.title,
-                    subtitle: res.subtitle,
-                    latitude: res.coordinate.latitude,
-                    longitude: res.coordinate.longitude
-                )
-                AppContainer.shared.navigationCoordinator.startNavigation(to: dest)
-            }
-            self?.interfaceController?.popToRootTemplate(animated: true, completion: nil)
-            completionHandler()
+        if let res = item.userInfo as? MargSearchResult {
+            let dest = MargSavedDestination(name: res.title, subtitle: res.subtitle, coordinate: res.coordinate)
+            AppContainer.shared.destinationStore.addDestination(
+                name: res.title,
+                subtitle: res.subtitle,
+                latitude: res.coordinate.latitude,
+                longitude: res.coordinate.longitude
+            )
+            AppContainer.shared.navigationCoordinator.startNavigation(to: dest)
         }
+        interfaceController?.popToRootTemplate(animated: true, completion: nil)
+        completionHandler()
     }
 }
 #endif
