@@ -1546,6 +1546,10 @@ public struct WayFindrCockpitRootView: View {
     @State private var liveTireAlert = false
     @State private var liveSimulatorMode = false
     @State private var liveReduceShaders = false
+    @State private var liveTripperProjecting = false
+    /// Stored as `@State` (not `@StateObject`) so 1 Hz H.264/RTP metric ticks do not re-render
+    /// the entire cockpit root; `WayFindrLiveTripperChip` & `WayFindrTripperDashSheet` observe it directly.
+    @State private var tripperDash = TripperDashSessionCoordinator()
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1564,6 +1568,7 @@ public struct WayFindrCockpitRootView: View {
     @State private var isOSMSheetPresented = false
     @State private var isDashSettingsPresented = false
     @State private var isHelpSheetPresented = false
+    @State private var isTripperSheetPresented = false
     @State private var isPocketLockActive = false
     @State private var isGPXImporterPresented = false
     @State private var bannerMessage: String?
@@ -1627,6 +1632,7 @@ public struct WayFindrCockpitRootView: View {
                 longitude: mapCoordinator.cameraState.longitude,
                 force: false
             )
+            configureTripperDashBridge()
         }
         .onChange(of: layoutMode) { _, newMode in
             mapCoordinator.updateFraming(newMode.mapFraming)
@@ -1651,6 +1657,10 @@ public struct WayFindrCockpitRootView: View {
         .onReceive(hardwareCoordinator.thermalMonitor.$thermalState.removeDuplicates()) { state in
             // Previously read without observing the thermal monitor, so it only refreshed by accident.
             liveReduceShaders = (state == .serious || state == .critical)
+            tripperDash.applyThermalState(state)
+        }
+        .onReceive(tripperDash.$phase.map(\.isProjecting).removeDuplicates()) { projecting in
+            liveTripperProjecting = projecting
         }
         .sheet(isPresented: $isHardwareSheetPresented) {
             WayFindrHardwareSetupSheet(
@@ -1688,6 +1698,13 @@ public struct WayFindrCockpitRootView: View {
         }
         .sheet(isPresented: $isHelpSheetPresented) {
             WayFindrHelpSheet(localizer: localizer)
+        }
+        .sheet(isPresented: $isTripperSheetPresented) {
+            WayFindrTripperDashSheet(
+                tripperDash: tripperDash,
+                obdTransportKind: hardwareCoordinator.activeTransportKind,
+                isMotionLocked: isMotionLocked
+            )
         }
         .fileImporter(
             isPresented: $isGPXImporterPresented,
@@ -1884,6 +1901,11 @@ public struct WayFindrCockpitRootView: View {
 
                     WayFindrGlassContainer(spacing: WayFindrDesignTokens.Spacing.xs) {
                         HStack(spacing: WayFindrDesignTokens.Spacing.xs) {
+                            WayFindrLiveTripperChip(
+                                tripperDash: tripperDash,
+                                reduceShaders: reduceGlassShaders
+                            )
+
                             if mapCoordinator.isOfflineFailoverActive {
                                 statusChip(
                                     title: "OSM Offline",
@@ -2051,6 +2073,15 @@ public struct WayFindrCockpitRootView: View {
                         ) {
                             mapCoordinator.toggleMapplsRoutingProfile()
                         }
+                    }
+
+                    gloveButton(
+                        title: liveTripperProjecting ? "TFT Live" : "Tripper TFT",
+                        systemImage: liveTripperProjecting ? "dot.radiowaves.left.and.right" : "display",
+                        accentColor: liveTripperProjecting ? WayFindrDesignTokens.Colors.nominalGreen : WayFindrDesignTokens.Colors.telemetryAccent,
+                        accessibilityHint: "Connects to Royal Enfield K1G Tripper Dash over Wi-Fi or runs 526 by 300 H.264 RTP loopback demo"
+                    ) {
+                        isTripperSheetPresented = true
                     }
 
                     gloveButton(
@@ -2260,8 +2291,58 @@ public struct WayFindrCockpitRootView: View {
             isOSMSheetPresented = false
             isDashSettingsPresented = false
             isHelpSheetPresented = false
+            isTripperSheetPresented = false
         case .nextContext:
             bannerMessage = "Joystick mode: \(joystick.activeContext.rawValue)"
+        }
+    }
+
+    private func configureTripperDashBridge() {
+        tripperDash.frameDataProvider = {
+            let routeCoords = mapCoordinator.activeRoute?.coordinates.map { ($0.latitude, $0.longitude) } ?? []
+            return TripperCockpitFrameData(
+                speedKmh: hardwareCoordinator.effectiveSpeedKmh,
+                rpm: hardwareCoordinator.obdSnapshot.engineRPM,
+                gear: hardwareCoordinator.simulatedGear,
+                coolantC: hardwareCoordinator.obdSnapshot.coolantTempCelsius,
+                voltageV: hardwareCoordinator.obdSnapshot.batteryVoltage,
+                frontPSI: hardwareCoordinator.frontTPMS?.pressurePSI,
+                rearPSI: hardwareCoordinator.rearTPMS?.pressurePSI,
+                hasTireAlert: hardwareCoordinator.tpmsManager.hasActiveTireAlert,
+                maneuverInstruction: activeManeuver.instruction,
+                maneuverDistanceMeters: activeManeuver.distanceMeters,
+                etaSeconds: activeManeuver.etaSeconds,
+                bearingDegrees: mapCoordinator.cameraState.bearing,
+                routePoints: routeCoords,
+                riderLat: mapCoordinator.cameraState.latitude,
+                riderLon: mapCoordinator.cameraState.longitude,
+                nowPlayingTitle: mediaCall.media.title,
+                batteryPercent: infoRing.snapshot.batteryPercent,
+                isDemoMode: tripperDash.phase == .demoLoopback
+            )
+        }
+        tripperDash.maneuverProvider = { activeManeuver }
+        tripperDash.mediaProvider = { mediaCall.media }
+        tripperDash.callStateProvider = { mediaCall.callState }
+        tripperDash.infoRingProvider = { infoRing.snapshot }
+        tripperDash.onBikeButtonCommand = { command in
+            joystick.dispatch(command)
+        }
+        tripperDash.onBikeMediaButton = { button in
+            switch button {
+            case .playPause:
+                mediaCall.togglePlayPause()
+            case .nextTrack:
+                mediaCall.nextTrack()
+            case .prevTrack:
+                mediaCall.previousTrack()
+            case .removeWaypoint:
+                bannerMessage = "Bike switchgear requested waypoint skip."
+            case .volumeUp, .volumeDown:
+                bannerMessage = "Bike switchgear: \(button.label)"
+            default:
+                break
+            }
         }
     }
 

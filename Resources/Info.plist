@@ -39,7 +39,7 @@
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>WayFindr uses Bluetooth to passively read Bosch TPMS tire pressure broadcasts and connect to read-only BLE OBD-II ELM327 adapters.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>WayFindr optionally connects over local Wi-Fi TCP to fallback ELM327 OBD-II adapters when BLE is not used.</string>
+    <string>WayFindr connects over local Wi-Fi (192.168.1.1 UDP 2000/2002/5000) to the Royal Enfield Tripper Dash TFT unit and optionally to fallback Wi-Fi ELM327 OBD-II adapters.</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>WayFindr lets you select photos from your library for fixed or rotating round-glass cockpit wallpapers.</string>
     <key>NSAppleMusicUsageDescription</key>

@@ -625,10 +625,17 @@ extension WayFindrCarPlaySceneDelegate: CPMapTemplateDelegate {
 
 // MARK: - 5. Secondary Digital Cockpit Scene Delegate (CPInstrumentClusterController)
 
+#if compiler(>=6.2)
 @MainActor
 public final class WayFindrCarPlayInstrumentClusterSceneDelegate: UIResponder,
     CPTemplateApplicationInstrumentClusterSceneDelegate,
     @MainActor CPInstrumentClusterControllerDelegate {
+#else
+@MainActor
+public final class WayFindrCarPlayInstrumentClusterSceneDelegate: UIResponder,
+    CPTemplateApplicationInstrumentClusterSceneDelegate,
+    @preconcurrency CPInstrumentClusterControllerDelegate {
+#endif
 
     private let bridge: WayFindrCarPlaySharedBridge
     private var instrumentClusterController: CPInstrumentClusterController?
@@ -674,9 +681,15 @@ public final class WayFindrCarPlayInstrumentClusterSceneDelegate: UIResponder,
 
     // MARK: CPInstrumentClusterControllerDelegate
 
+    #if compiler(>=6.2)
     public func instrumentClusterControllerDidConnect(_ instrumentClusterWindow: UIWindow) {
         attachClusterMap(to: instrumentClusterWindow)
     }
+    #else
+    public func instrumentClusterControllerDidConnectWindow(_ instrumentClusterWindow: UIWindow) {
+        attachClusterMap(to: instrumentClusterWindow)
+    }
+    #endif
 
     public func instrumentClusterControllerDidDisconnectWindow(_ instrumentClusterWindow: UIWindow) {
         clusterMapViewController?.detachCarPlaySurface()

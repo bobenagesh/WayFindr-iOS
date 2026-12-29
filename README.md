@@ -11,6 +11,9 @@ Native iOS motorcycle navigation & telemetry cockpit inspired by [`1857rebels/Wa
 | `Sources/WayFindrStep3Hardware.swift` | Passive CoreBluetooth Bosch TPMS `0xFF` BLE scanner + Learn Mode valve-tap detection, read-only BLE GATT (`FFF0`/`FFE0`/`18F0`) & Wi-Fi TCP ELM327 OBD-II streamer via `OBDCommandFirewall`, Sherpa 450 offline simulator. |
 | `Sources/WayFindrStep4CockpitUI.swift` | `526×300` Round TFT & full-screen iPhone Liquid Glass HUD, Sherpa 450 tachometer (4,700–5,700 RPM amber buzz band, 8,000+ RPM redline), TPMS PSI/kPa cards, OBD strip, GPX route importer, SwiftData garage/expenses. |
 | `Sources/WayFindrStep5CarPlay.swift` | `CPTemplateApplicationSceneDelegate`, `CPMapTemplate` turn-by-turn navigation, proactive TPMS puncture alerts, read-only telemetry screen, and `CPInstrumentClusterController`. |
+| `Sources/WayFindrOpenStreetMap.swift` | Zero-API-key MapLibre OSM style presets, Nominatim geocoder, OSRM routing, Overpass motorcycle POIs, offline mountain corridor packs. |
+| `Sources/WayFindrStep7DashServices.swift` & `WayFindrStep7DashUI.swift` | Turn-by-turn dash cards, Music & Calls, 3-profile Handlebar Joystick + Siri/Gemini bridge, Open-Meteo Info Ring, Round-Glass Photo & Road/Weather Wallpaper editor, Pocket Lock, Help, 10-language localization. |
+| `Sources/WayFindrStep8TripperDash.swift` | Royal Enfield `K1G` Tripper Dash Wi-Fi protocol (POSIX BSD unicast UDP `:2002 ↔ 192.168.1.1:2000`, 9-packet greeting burst, RSA-1024 + AES-256 handshake, `09 00` switchgear routing, 7-bit ICU ASCII transliteration) and `526×300` VideoToolbox H.264 + RFC 6184 RTP (`:5000`) projection engine + indoor demo loopback. |
 | `Sources/WayFindrApp.swift` | SwiftUI `@main` app entry point wiring shared iPhone + CarPlay coordinators and SwiftData container. |
 
 ## Building & Sideloading from Windows (No Mac Required)
@@ -27,6 +30,12 @@ Native iOS motorcycle navigation & telemetry cockpit inspired by [`1857rebels/Wa
 3. **Sideload to your iPhone with `iloader`:**
    - Connect your iPhone to your Windows PC via USB, open **`iloader`**, select `WayFindr-unsigned.ipa`, and sign/install with your Apple ID.
    - On iPhone, trust your developer profile under **Settings → General → VPN & Device Management**.
-4. **Test Indoors First:**
+4. **Test Indoors & Connect to Tripper Dash:**
    - Tap **Sherpa Sim** in the cockpit action bar to preview live RPM (4,700–5,700 amber buzz band & 8,000+ redline), speed, coolant, voltage, and simulated Front/Rear TPMS readings.
+   - Tap **Tripper TFT → Test 526×300 H.264 RTP Loopback** to verify the hardware VideoToolbox H.264 + RFC 6184 RTP encoder indoors or on Appetize.io; on the motorcycle, join your bike's `RE_*` Wi-Fi (`12345678`) in iOS Settings and tap **Connect Tripper Dash**.
    - Tap **Hardware → Learn Front / Learn Rear** while stationary (`<= 5 km/h`) to pair physical Bosch BLE TPMS sensors.
+
+## Protocol & Research Attributions (Personal / Noncommercial Use)
+- [`1857rebels/WayFindr`](https://github.com/1857rebels/WayFindr) — MIT License.
+- [`kolaCZek/better-dash`](https://github.com/kolaCZek/better-dash) — Apache License 2.0.
+- [`kolaCZek/TripperDashPlusPlus`](https://github.com/kolaCZek/TripperDashPlusPlus) — PolyForm Noncommercial License 1.0.0 (`Required Notice: Copyright 2026 Martin Kolaci (@kolaCZek)`, https://polyformproject.org/licenses/noncommercial/1.0.0).
