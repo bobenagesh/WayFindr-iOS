@@ -13,7 +13,7 @@ public extension OBDManager {
             loggingTask = Task { [weak self] in
                 guard let self else { return }
                 while !Task.isCancelled && self.isRecording {
-                    self.csvLogger?.append(self.telemetry)
+                    self.csvLogger?.append(self.telemetry, performance: self.performance)
                     try? await Task.sleep(nanoseconds: sampleIntervalMs * 1_000_000)
                 }
             }

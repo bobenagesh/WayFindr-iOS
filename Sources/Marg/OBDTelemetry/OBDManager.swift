@@ -4,12 +4,22 @@ import Foundation
 @MainActor
 public final class OBDManager: NSObject, ObservableObject {
     @Published public var telemetry = TelemetryData()
+    @Published public var performance = PerformanceMetrics()
     @Published public var isConnected = false
     @Published public var isSimulating = false
     @Published public var isRecording = false
     @Published public var lastExportURL: URL?
 
-    /// Read-only CAN firewall enforcing AT init + Mode 01 live PIDs (hard-blocks Mode 04 & CAN writes).
+    // Auto-discovered Mode 01 PIDs (e.g. "0C", "0D", "0E", "14", "49")
+    @Published public var supportedPIDs: Set<String> = []
+
+    // Mode 03 / 07 Diagnostics State
+    @Published public var activeDTCs: [DTCItem] = []
+    @Published public var pendingDTCs: [DTCItem] = []
+    @Published public var isScanningDTCs = false
+    @Published public var dtcStatusMessage: String?
+
+    /// Strict read-only CAN firewall (allows AT init, Mode 01 live PIDs, stationary Mode 03/07; hard-blocks Mode 04 & CAN writes).
     public let firewall = OBDCommandFirewall()
 
     /// Snapshot bridge for the headless Tripper Dash TFT engine (Navigation RPM ring + OBD-II screen).
@@ -19,7 +29,10 @@ public final class OBDManager: NSObject, ObservableObject {
         s.speedKmh = Double(telemetry.speedKmh)
         s.coolantTempC = Double(telemetry.coolantTempC)
         s.throttlePercent = Double(telemetry.throttlePct)
+        s.intakeAirTempC = Double(telemetry.intakeAirTempC)
         s.batteryVoltage = telemetry.batteryVoltage
+        s.fuelLevelPercent = Double(telemetry.fuelLevelPct ?? 0)
+        s.activeDTCs = activeDTCs.map(\.code)
         s.isConnected = isConnected
         s.updatedAt = isConnected ? Date() : .distantPast
         return s
@@ -38,6 +51,11 @@ public final class OBDManager: NSObject, ObservableObject {
     private var pendingContinuation: CheckedContinuation<String, Error>?
     private var timeoutTask: Task<Void, Never>?
     private var pollingTask: Task<Void, Never>?
+    private var isPausedForDiagnostics = false
+
+    // Performance trackers
+    public let leanTracker = MotionLeanTracker()
+    public let accelTimer = AccelerationTimer()
 
     // Extension state
     var simulationTask: Task<Void, Never>?
@@ -51,6 +69,45 @@ public final class OBDManager: NSObject, ObservableObject {
     public override init() {
         super.init()
         central = CBCentralManager(delegate: self, queue: .main)
+        setupLeanTracker()
+    }
+
+    private func setupLeanTracker() {
+        leanTracker.onUpdate = { [weak self] leanDeg, lateralG in
+            guard let self, !self.isSimulating else { return }
+            self.applyLeanSample(leanDeg: leanDeg, lateralG: lateralG)
+        }
+        leanTracker.start()
+    }
+
+    public func applyLeanSample(leanDeg: Double, lateralG: Double) {
+        performance.leanAngleDeg = leanDeg
+        performance.lateralG = lateralG
+        if leanDeg < 0 {
+            performance.maxLeftLeanDeg = max(performance.maxLeftLeanDeg, abs(leanDeg))
+        } else if leanDeg > 0 {
+            performance.maxRightLeanDeg = max(performance.maxRightLeanDeg, leanDeg)
+        }
+    }
+
+    public func calibrateLeanUpright() {
+        leanTracker.calibrateUpright()
+        performance.leanAngleDeg = 0.0
+    }
+
+    public func resetLeanPeaks() {
+        performance.maxLeftLeanDeg = 0.0
+        performance.maxRightLeanDeg = 0.0
+    }
+
+    public func resetAccelTimers() {
+        accelTimer.resetBests(metrics: &performance)
+    }
+
+    public func handleSpeedUpdate(_ speedKmh: Int) {
+        telemetry.speedKmh = speedKmh
+        updateGear()
+        accelTimer.process(speedKmh: speedKmh, metrics: &performance)
     }
 
     // MARK: - Sequential Command Queue (Strictly Routed Through Read-Only OBDCommandFirewall)
@@ -84,7 +141,7 @@ public final class OBDManager: NSObject, ObservableObject {
         continuation.resume(with: result)
     }
 
-    // MARK: - Init & Tiered Polling Loop
+    // MARK: - Session Init, Auto-PID Discovery & 3-Tier Polling
 
     private func startSession() {
         pollingTask?.cancel()
@@ -92,6 +149,7 @@ public final class OBDManager: NSObject, ObservableObject {
             guard let self else { return }
             do {
                 try await self.runInitSequence()
+                await self.discoverSupportedPIDs()
                 await self.runPollingLoop()
             } catch {
                 print("OBD session error: \(error)")
@@ -103,30 +161,93 @@ public final class OBDManager: NSObject, ObservableObject {
         _ = try await sendCommand("ATZ", timeout: 2.5)
         try await Task.sleep(nanoseconds: 300_000_000)
 
-        // Change ATSP6 -> ATSP0 if auto-protocol detection is needed
         let initCommands = ["ATE0", "ATL0", "ATS0", "ATH0", "ATSP6"]
         for cmd in initCommands {
             _ = try await sendCommand(cmd, timeout: 1.0)
         }
     }
 
+    /// Queries 0100, 0120, and 0140 bitmasks to discover all Mode 01 PIDs supported by the ECU.
+    private func discoverSupportedPIDs() async {
+        var discovered = Set<String>()
+
+        let blocks: [(cmd: String, base: Int, nextKey: String)] = [
+            ("0100", 0x00, "20"),
+            ("0120", 0x20, "40"),
+            ("0140", 0x40, "60")
+        ]
+
+        for block in blocks {
+            do {
+                let raw = try await sendCommand(block.cmd, timeout: 1.2)
+                let decoded = decodeBitmask(raw: raw, expectedPID: String(block.cmd.dropFirst(2)), baseOffset: block.base)
+                discovered.formUnion(decoded)
+                if !decoded.contains(block.nextKey) { break }
+            } catch {
+                break
+            }
+        }
+
+        if discovered.isEmpty {
+            discovered = ["05", "0C", "0D", "0E", "0F", "11"]
+        }
+        supportedPIDs = discovered
+    }
+
+    private func decodeBitmask(raw: String, expectedPID: String, baseOffset: Int) -> Set<String> {
+        let hex = raw.uppercased().replacingOccurrences(of: " ", with: "")
+        let marker = "41" + expectedPID
+        guard let range = hex.range(of: marker) else { return [] }
+        let maskHex = String(hex[range.upperBound...].prefix(8))
+        guard maskHex.count == 8, let mask = UInt32(maskHex, radix: 16) else { return [] }
+
+        var result = Set<String>()
+        for bit in 0..<32 {
+            if (mask & (1 << (31 - bit))) != 0 {
+                let pidNum = baseOffset + bit + 1
+                result.insert(String(format: "%02X", pidNum))
+            }
+        }
+        return result
+    }
+
     private func runPollingLoop() async {
         var cycle = 0
 
-        while !Task.isCancelled && isConnected && !isSimulating {
-            // Fast-changing PIDs every cycle ('1' = expect 1 CAN frame for fast return)
-            await pollPID("010C1") // RPM
-            await pollPID("010D1") // Speed
-            await pollPID("01111") // Throttle Position
+        let fastCandidates   = ["0C", "0D", "11", "49", "0E"]
+        let mediumCandidates = ["04", "0B", "06", "14", "15", "24", "44", "03"]
+        let slowCandidates   = ["05", "0F", "33", "07", "42", "2F", "1F", "45"]
 
-            // Slow-changing metrics every 10th cycle
-            if cycle % 10 == 0 {
-                await pollPID("01051")     // Coolant Temp
-                await pollBatteryVoltage() // Battery Voltage (ATRV)
+        while !Task.isCancelled && isConnected && !isSimulating {
+            if isPausedForDiagnostics {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                continue
+            }
+
+            // Tier 1: Fast (~10-15 Hz)
+            for pid in fastCandidates where supportedPIDs.contains(pid) {
+                await pollPID("01\(pid)1")
+            }
+
+            // Tier 2: Medium (every 6th cycle)
+            if cycle % 6 == 0 {
+                for pid in mediumCandidates where supportedPIDs.contains(pid) {
+                    await pollPID("01\(pid)1")
+                }
+            }
+
+            // Tier 3: Slow (every 24th cycle)
+            if cycle % 24 == 0 {
+                for pid in slowCandidates where supportedPIDs.contains(pid) {
+                    await pollPID("01\(pid)1")
+                }
+                if !supportedPIDs.contains("42") {
+                    await pollBatteryVoltageATRV()
+                }
             }
 
             cycle &+= 1
-            try? await Task.sleep(nanoseconds: 20_000_000) // 20ms BLE breather
+            try? await Task.sleep(nanoseconds: 20_000_000)
         }
     }
 
@@ -134,27 +255,95 @@ public final class OBDManager: NSObject, ObservableObject {
         do {
             let response = try await sendCommand(command, timeout: 0.8)
             parsePIDResponse(response)
-        } catch {
-            // Ignore single dropped frame and continue polling
-        }
+        } catch {}
     }
 
-    private func pollBatteryVoltage() async {
+    private func pollBatteryVoltageATRV() async {
         do {
             let response = try await sendCommand("ATRV", timeout: 0.8)
             let filtered = response.filter { $0.isNumber || $0 == "." }
             if let volts = Double(filtered) {
                 telemetry.batteryVoltage = volts
             }
-        } catch {
-            // Ignore single dropped frame
-        }
+        } catch {}
     }
 
-    // MARK: - Parsing & Gear Smoothing
+    // MARK: - Mode 03 / 07 / 04 Diagnostics
+
+    public func scanDTCs() async {
+        isScanningDTCs = true
+        dtcStatusMessage = nil
+
+        if isSimulating {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            activeDTCs = [
+                DTCItem(code: "P0118", isPending: false, description: "Engine Coolant Temperature Sensor High")
+            ]
+            pendingDTCs = [
+                DTCItem(code: "P0132", isPending: true, description: "O2 Sensor Circuit High Voltage (Bank 1 Sensor 1)")
+            ]
+            dtcStatusMessage = "Simulated scan complete."
+            isScanningDTCs = false
+            return
+        }
+
+        isPausedForDiagnostics = true
+        try? await Task.sleep(nanoseconds: 120_000_000)
+
+        do {
+            let activeRaw = try await sendCommand("03", timeout: 2.0)
+            activeDTCs = DTCDecoder.parse(raw: activeRaw, expectedPrefix: "43", isPending: false)
+
+            let pendingRaw = try await sendCommand("07", timeout: 2.0)
+            pendingDTCs = DTCDecoder.parse(raw: pendingRaw, expectedPrefix: "47", isPending: true)
+
+            let total = activeDTCs.count + pendingDTCs.count
+            dtcStatusMessage = total == 0 ? "No fault codes found." : "Found \(total) code(s)."
+        } catch {
+            dtcStatusMessage = "DTC scan failed: \(error.localizedDescription)"
+        }
+
+        isPausedForDiagnostics = false
+        isScanningDTCs = false
+    }
+
+    public func clearDTCs() async {
+        isScanningDTCs = true
+        dtcStatusMessage = nil
+
+        if isSimulating {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            activeDTCs = []
+            pendingDTCs = []
+            dtcStatusMessage = "Simulated DTCs cleared."
+            isScanningDTCs = false
+            return
+        }
+
+        isPausedForDiagnostics = true
+        try? await Task.sleep(nanoseconds: 120_000_000)
+
+        do {
+            let raw = try await sendCommand("04", timeout: 2.0)
+            if raw.uppercased().contains("44") || raw.uppercased().contains("OK") {
+                activeDTCs = []
+                pendingDTCs = []
+                dtcStatusMessage = "Fault codes cleared and MIL reset."
+            } else {
+                dtcStatusMessage = "ECU response: \(raw)"
+            }
+        } catch {
+            dtcStatusMessage = "Failed to clear DTCs: \(error.localizedDescription)"
+        }
+
+        isPausedForDiagnostics = false
+        isScanningDTCs = false
+    }
+
+    // MARK: - Exhaustive Mode 01 Hex Parser
 
     private func parsePIDResponse(_ raw: String) {
-        let hex = raw.replacingOccurrences(of: " ", with: "")
+        let hex = raw.uppercased().replacingOccurrences(of: " ", with: "")
         guard let range = hex.range(of: "41") else { return }
         let frame = String(hex[range.lowerBound...])
         guard frame.count >= 6 else { return }
@@ -162,30 +351,70 @@ public final class OBDManager: NSObject, ObservableObject {
         let pid = String(frame.dropFirst(2).prefix(2))
         let payload = String(frame.dropFirst(4))
 
+        func byte(_ index: Int) -> Int? {
+            let start = index * 2
+            guard payload.count >= start + 2 else { return nil }
+            let s = payload.index(payload.startIndex, offsetBy: start)
+            let e = payload.index(s, offsetBy: 2)
+            return Int(payload[s..<e], radix: 16)
+        }
+
         switch pid {
-        case "0C" where payload.count >= 4:
-            if let a = Int(payload.prefix(2), radix: 16),
-               let b = Int(payload.dropFirst(2).prefix(2), radix: 16) {
+        case "03":
+            if let a = byte(0) { telemetry.fuelSystemStatus = FuelSystemStatus.from(byte: a) }
+        case "04":
+            if let a = byte(0) { telemetry.engineLoadPct = (a * 100) / 255 }
+        case "05":
+            if let a = byte(0) { telemetry.coolantTempC = a - 40 }
+        case "06":
+            if let a = byte(0) { telemetry.stftPct = Double(a - 128) * 100.0 / 128.0 }
+        case "07":
+            if let a = byte(0) { telemetry.ltftPct = Double(a - 128) * 100.0 / 128.0 }
+        case "0B":
+            if let a = byte(0) { telemetry.mapKpa = a }
+        case "0C":
+            if let a = byte(0), let b = byte(1) {
                 let currentRpm = ((a * 256) + b) / 4
                 telemetry.rpm = currentRpm
-                if currentRpm > telemetry.peakRpm {
-                    telemetry.peakRpm = currentRpm
-                }
+                if currentRpm > telemetry.peakRpm { telemetry.peakRpm = currentRpm }
                 updateGear()
             }
-        case "0D" where payload.count >= 2:
-            if let speed = Int(payload.prefix(2), radix: 16) {
-                telemetry.speedKmh = speed
-                updateGear()
+        case "0D":
+            if let a = byte(0) {
+                handleSpeedUpdate(a)
             }
-        case "05" where payload.count >= 2:
-            if let a = Int(payload.prefix(2), radix: 16) {
-                telemetry.coolantTempC = a - 40
+        case "0E":
+            if let a = byte(0) { telemetry.ignitionAdvanceDeg = (Double(a) / 2.0) - 64.0 }
+        case "0F":
+            if let a = byte(0) { telemetry.intakeAirTempC = a - 40 }
+        case "11":
+            if let a = byte(0) { telemetry.throttlePct = (a * 100) / 255 }
+        case "14":
+            if let a = byte(0) { telemetry.o2Sensor1V = Double(a) / 200.0 }
+        case "15":
+            if let a = byte(0) { telemetry.o2Sensor2V = Double(a) / 200.0 }
+        case "1F":
+            if let a = byte(0), let b = byte(1) { telemetry.engineRuntimeSec = (a * 256) + b }
+        case "24":
+            if let a = byte(0), let b = byte(1) {
+                telemetry.widebandLambda = Double((a * 256) + b) * 2.0 / 65536.0
             }
-        case "11" where payload.count >= 2:
-            if let a = Int(payload.prefix(2), radix: 16) {
-                telemetry.throttlePct = (a * 100) / 255
+        case "2F":
+            if let a = byte(0) { telemetry.fuelLevelPct = (a * 100) / 255 }
+        case "33":
+            if let a = byte(0) { telemetry.baroKpa = a }
+        case "42":
+            if let a = byte(0), let b = byte(1) {
+                telemetry.batteryVoltage = Double((a * 256) + b) / 1000.0
             }
+        case "44":
+            if let a = byte(0), let b = byte(1) {
+                telemetry.commandedLambda = Double((a * 256) + b) * 2.0 / 65536.0
+            }
+        case "45":
+            if let a = byte(0) { telemetry.relativeThrottlePct = (a * 100) / 255 }
+        case "49":
+            if let a = byte(0) { telemetry.gripPositionPct = (a * 100) / 255 }
         default:
             break
         }

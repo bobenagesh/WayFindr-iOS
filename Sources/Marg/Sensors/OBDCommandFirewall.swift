@@ -69,11 +69,11 @@ public actor OBDCommandFirewall {
         if normalized.hasPrefix("01 ") || (compact.hasPrefix("01") && compact.count >= 4 && compact.count <= 6 && compact.allSatisfy(\.isHexDigit)) {
             return rawCommand.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         }
-        if compact == "03" {
+        if compact == "03" || compact == "07" {
             guard vehicleSpeedKmh <= 0.5 else {
                 throw OBDFirewallRejection.dtcBlockedWhileMoving(vehicleSpeedKmh)
             }
-            return "03"
+            return compact
         }
         throw OBDFirewallRejection.notAllowlisted(normalized)
     }

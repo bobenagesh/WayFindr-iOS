@@ -49,6 +49,8 @@
     <string>Saarathi uses background location to keep streaming turn-by-turn navigation to your Royal Enfield Tripper Dash and Apple CarPlay while the phone screen is off.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Saarathi uses Bluetooth to passively read Bosch TPMS tire pressure broadcasts and connect to read-only BLE OBD-II ELM327 adapters.</string>
+    <key>NSMotionUsageDescription</key>
+    <string>Uses device motion sensors to measure motorcycle lean angle and cornering G-force.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Saarathi connects over local Wi-Fi (192.168.1.1 UDP 2000/2002/5000) to the Royal Enfield Tripper Dash TFT unit and optionally to fallback Wi-Fi ELM327 OBD-II adapters.</string>
     <key>NSPhotoLibraryUsageDescription</key>

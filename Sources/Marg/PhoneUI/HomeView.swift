@@ -92,9 +92,7 @@ public struct HomeView: View {
             RidesView(container: container)
         }
         .sheet(isPresented: $isTelemetryPresented) {
-            NavigationStack {
-                TelemetryDashboardView(obd: container.obdManager)
-            }
+            OBDTelemetryRootView(obd: container.obdManager)
         }
         .sheet(isPresented: $isWallpapersPresented) {
             IdleWallpaperSheet(container: container)

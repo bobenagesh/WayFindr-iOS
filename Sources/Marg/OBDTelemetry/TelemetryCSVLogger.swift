@@ -7,7 +7,7 @@ public final class TelemetryCSVLogger {
     private let isoFormatter: ISO8601DateFormatter
 
     private var buffer: [String] = []
-    private let flushThreshold = 20 // Flush to disk every ~2 seconds at 10 Hz
+    private let flushThreshold = 20 // Flush every ~2 seconds at 10 Hz
 
     public init() throws {
         let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -17,7 +17,13 @@ public final class TelemetryCSVLogger {
         let fileName = "Himalayan450_Ride_\(nameFormatter.string(from: Date())).csv"
         self.fileURL = docsDir.appendingPathComponent(fileName)
 
-        let header = "timestamp_iso,elapsed_sec,rpm,speed_kmh,gear,throttle_pct,coolant_c,battery_v\n"
+        let header = [
+            "timestamp_iso", "elapsed_sec", "rpm", "speed_kmh", "gear",
+            "throttle_pct", "grip_pct", "ignition_deg", "load_pct", "map_kpa",
+            "stft_pct", "ltft_pct", "o2_s1_v", "lambda", "afr",
+            "coolant_c", "iat_c", "baro_kpa", "battery_v", "lean_deg", "lateral_g"
+        ].joined(separator: ",") + "\n"
+
         try header.write(to: fileURL, atomically: true, encoding: .utf8)
 
         self.fileHandle = try FileHandle(forWritingTo: fileURL)
@@ -28,15 +34,33 @@ public final class TelemetryCSVLogger {
         self.isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     }
 
-    public func append(_ data: TelemetryData) {
+    public func append(_ d: TelemetryData, performance p: PerformanceMetrics) {
         let now = Date()
-        let timestamp = isoFormatter.string(from: now)
-        let elapsed = String(format: "%.2f", now.timeIntervalSince(startTime))
-        let voltage = String(format: "%.2f", data.batteryVoltage)
+        let row = [
+            isoFormatter.string(from: now),
+            String(format: "%.2f", now.timeIntervalSince(startTime)),
+            "\(d.rpm)",
+            "\(d.speedKmh)",
+            d.gear,
+            "\(d.throttlePct)",
+            "\(d.gripPositionPct)",
+            String(format: "%.1f", d.ignitionAdvanceDeg),
+            "\(d.engineLoadPct)",
+            "\(d.mapKpa)",
+            String(format: "%.1f", d.stftPct),
+            String(format: "%.1f", d.ltftPct),
+            String(format: "%.3f", d.o2Sensor1V),
+            String(format: "%.3f", d.widebandLambda),
+            String(format: "%.2f", d.liveAFR),
+            "\(d.coolantTempC)",
+            "\(d.intakeAirTempC)",
+            "\(d.baroKpa)",
+            String(format: "%.2f", d.batteryVoltage),
+            String(format: "%.1f", p.leanAngleDeg),
+            String(format: "%.2f", p.lateralG)
+        ].joined(separator: ",") + "\n"
 
-        let row = "\(timestamp),\(elapsed),\(data.rpm),\(data.speedKmh),\(data.gear),\(data.throttlePct),\(data.coolantTempC),\(voltage)\n"
         buffer.append(row)
-
         if buffer.count >= flushThreshold {
             flush()
         }

@@ -1,8 +1,44 @@
 import SwiftUI
 
-public struct TelemetryDashboardView: View {
+public struct OBDTelemetryRootView: View {
     @ObservedObject public var obd: OBDManager
     @Environment(\.dismiss) private var dismiss
+
+    public init(obd: OBDManager) {
+        self.obd = obd
+    }
+
+    public var body: some View {
+        TabView {
+            TelemetryDashboardView(obd: obd)
+                .tabItem { Label("Cockpit", systemImage: "gauge.with.dots.needle.67percent") }
+
+            PerformanceView(obd: obd)
+                .tabItem { Label("Perf", systemImage: "stopwatch") }
+
+            ExhaustiveSensorsView(obd: obd)
+                .tabItem { Label("Sensors", systemImage: "waveform.path.ecg") }
+
+            OBDDiagnosticsView(obd: obd)
+                .tabItem { Label("DTCs", systemImage: "wrench.and.screwdriver") }
+        }
+        .overlay(alignment: .topTrailing) {
+            Button("Done") { dismiss() }
+                .font(.caption.bold())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.14), in: Capsule())
+                .padding(.top, 8)
+                .padding(.trailing, 14)
+        }
+        .preferredColorScheme(.dark)
+        .tint(.cyan)
+    }
+}
+
+public struct TelemetryDashboardView: View {
+    @ObservedObject public var obd: OBDManager
     @State private var shiftFlash = false
 
     public init(obd: OBDManager) {
@@ -10,6 +46,7 @@ public struct TelemetryDashboardView: View {
     }
 
     private var t: TelemetryData { obd.telemetry }
+    private var p: PerformanceMetrics { obd.performance }
 
     public var body: some View {
         ZStack {
@@ -24,14 +61,6 @@ public struct TelemetryDashboardView: View {
             }
             .padding()
         }
-        .preferredColorScheme(.dark)
-        .navigationTitle("OBD-II Telemetry")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Done") { dismiss() }
-            }
-        }
         .onChange(of: t.isShiftAlert) { _, isAlert in
             if isAlert {
                 withAnimation(.easeInOut(duration: 0.14).repeatForever(autoreverses: true)) {
@@ -44,8 +73,6 @@ public struct TelemetryDashboardView: View {
             }
         }
     }
-
-    // MARK: - Top Status, Simulator Toggle & Peak RPM
 
     private var topStatusBar: some View {
         HStack(spacing: 8) {
@@ -89,8 +116,6 @@ public struct TelemetryDashboardView: View {
         }
     }
 
-    // MARK: - Shift-Light Bar (8,000+ RPM)
-
     private var shiftLightBar: some View {
         RoundedRectangle(cornerRadius: 6)
             .fill(t.isShiftAlert ? (shiftFlash ? Color.red : Color.orange) : Color.white.opacity(0.06))
@@ -104,8 +129,6 @@ public struct TelemetryDashboardView: View {
             .shadow(color: t.isShiftAlert && shiftFlash ? .red.opacity(0.9) : .clear, radius: 12)
     }
 
-    // MARK: - Animated 240-Degree RPM Tachometer + Speed & Gear
-
     private var tachometerSection: some View {
         ZStack {
             ArcShape(progress: 1.0)
@@ -115,9 +138,9 @@ public struct TelemetryDashboardView: View {
                 .stroke(zoneColor(for: t.rpmZone), style: StrokeStyle(lineWidth: 18, lineCap: .round))
                 .animation(.interpolatingSpring(stiffness: 180, damping: 22), value: t.rpmProgress)
 
-            VStack(spacing: 6) {
+            VStack(spacing: 5) {
                 Text("\(t.speedKmh)")
-                    .font(.system(size: 72, weight: .heavy, design: .rounded))
+                    .font(.system(size: 70, weight: .heavy, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.white)
                     .contentTransition(.numericText())
@@ -127,32 +150,39 @@ public struct TelemetryDashboardView: View {
                     .tracking(2)
                     .foregroundStyle(.secondary)
 
-                Text(t.gear)
-                    .font(.system(size: 32, weight: .black, design: .rounded))
-                    .foregroundStyle(t.gear == "N" ? .green : .white)
-                    .frame(width: 56, height: 48)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(t.gear == "N" ? Color.green.opacity(0.18) : Color.white.opacity(0.1))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(t.gear == "N" ? Color.green.opacity(0.6) : Color.white.opacity(0.2), lineWidth: 1.5)
-                    )
-                    .padding(.top, 4)
+                HStack(spacing: 10) {
+                    Text(t.gear)
+                        .font(.system(size: 30, weight: .black, design: .rounded))
+                        .foregroundStyle(t.gear == "N" ? .green : .white)
+                        .frame(width: 52, height: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(t.gear == "N" ? Color.green.opacity(0.18) : Color.white.opacity(0.1))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(t.gear == "N" ? Color.green.opacity(0.6) : Color.white.opacity(0.2), lineWidth: 1.5)
+                        )
+
+                    // Compact live lean pill
+                    Text(String(format: "%.0f°%@", abs(p.leanAngleDeg), abs(p.leanAngleDeg) < 1.5 ? "" : (p.leanAngleDeg < 0 ? "L" : "R")))
+                        .font(.subheadline.monospacedDigit().bold())
+                        .foregroundStyle(abs(p.leanAngleDeg) >= 35 ? .orange : .cyan)
+                        .frame(width: 58, height: 44)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .padding(.top, 4)
 
                 Text("\(t.rpm) RPM")
                     .font(.subheadline.monospacedDigit().bold())
                     .foregroundStyle(zoneColor(for: t.rpmZone))
-                    .padding(.top, 4)
+                    .padding(.top, 2)
             }
         }
         .frame(maxWidth: 300, maxHeight: 300)
         .aspectRatio(1, contentMode: .fit)
         .padding(.vertical, 8)
     }
-
-    // MARK: - Bottom Telemetry Strip
 
     private var metricsRow: some View {
         HStack(spacing: 12) {
@@ -179,8 +209,6 @@ public struct TelemetryDashboardView: View {
             )
         }
     }
-
-    // MARK: - Ride CSV Logging Controls
 
     private var loggingControls: some View {
         HStack(spacing: 12) {
@@ -217,8 +245,6 @@ public struct TelemetryDashboardView: View {
             }
         }
     }
-
-    // MARK: - Helpers
 
     private func zoneColor(for zone: RPMZone) -> Color {
         switch zone {
@@ -298,10 +324,4 @@ private struct MetricTile: View {
         .padding(12)
         .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
     }
-}
-
-#Preview {
-    let mockOBD = OBDManager()
-    TelemetryDashboardView(obd: mockOBD)
-        .onAppear { mockOBD.startSimulation() }
 }
