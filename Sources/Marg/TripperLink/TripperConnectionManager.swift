@@ -28,7 +28,7 @@ public final class TripperConnectionManager: ObservableObject {
 
     private let socket = K1GUDPSocket()
     private let rollingSeq = K1GRollingSequence(start: 0)
-    nonisolated(unsafe) private let pathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private let pathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
 
     private var connectTask: Task<Void, Never>?
     nonisolated(unsafe) private var heartbeatTimer: DispatchSourceTimer?
@@ -424,7 +424,9 @@ public final class TripperConnectionManager: ObservableObject {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let satisfied = (path.status == .satisfied)
             let onSubnet = satisfied && (Self.currentWiFiIPv4()?.hasPrefix("192.168.1.") == true)
-            self?.isOnTripperSubnet = onSubnet
+            Task { @MainActor [weak self] in
+                self?.isOnTripperSubnet = onSubnet
+            }
         }
         pathMonitor.start(queue: .main)
     }
