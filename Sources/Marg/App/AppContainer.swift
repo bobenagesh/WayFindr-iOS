@@ -96,8 +96,17 @@ public final class AppContainer {
                 message: "Active saved vehicle: \(active.name) (\(active.confirmedSSID), rec \(Int(active.recommendedFrontPSI)) PSI)."
             )
         }
-        // Start passive CoreBluetooth 0xFF BLE TPMS scanning automatically (iOS sandboxes the Bosch app)
-        tpmsProvider.startPassiveScanning()
+    }
+
+    /// Starts Bluetooth / Location hardware services cleanly AFTER the UIWindowScene & SplashView are active.
+    public func startPostLaunchServices() {
+        navigationCoordinator.requestLocationPermissions()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard let self else { return }
+            self.obdManager.startBluetoothScanning()
+            self.tpmsProvider.startPassiveScanning()
+        }
     }
 
     public func pairTPMSSensor(hexID: String, to wheel: TireWheel) {

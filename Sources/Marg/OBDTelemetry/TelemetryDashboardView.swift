@@ -34,6 +34,13 @@ public struct OBDTelemetryRootView: View {
         }
         .preferredColorScheme(.dark)
         .tint(.cyan)
+        .onAppear {
+            obd.startBluetoothScanning()
+            obd.startLeanTracking()
+        }
+        .onDisappear {
+            obd.stopLeanTracking()
+        }
     }
 }
 

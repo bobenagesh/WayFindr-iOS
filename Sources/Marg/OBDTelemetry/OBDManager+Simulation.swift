@@ -3,7 +3,7 @@ import Foundation
 public extension OBDManager {
     func startSimulation() {
         stop()
-        central.stopScan()
+        central?.stopScan()
 
         isSimulating = true
         isConnected = true
@@ -93,8 +93,8 @@ public extension OBDManager {
         telemetry = TelemetryData()
         performance = PerformanceMetrics()
 
-        if central.state == .poweredOn {
-            central.scanForPeripherals(withServices: [serviceUUID])
+        if central?.state == .poweredOn {
+            central?.scanForPeripherals(withServices: [serviceUUID])
         }
     }
 

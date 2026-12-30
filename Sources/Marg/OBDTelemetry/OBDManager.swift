@@ -43,7 +43,7 @@ public final class OBDManager: NSObject, ObservableObject {
     private nonisolated let notifyUUID = CBUUID(string: "2AF0")
     private nonisolated let writeUUID  = CBUUID(string: "2AF1")
 
-    var central: CBCentralManager!
+    var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var writeChar: CBCharacteristic?
 
@@ -68,16 +68,28 @@ public final class OBDManager: NSObject, ObservableObject {
 
     public override init() {
         super.init()
-        central = CBCentralManager(delegate: self, queue: .main)
-        setupLeanTracker()
+        // Hardware managers (CoreBluetooth & CoreMotion) are started lazily after the app scene
+        // finishes launching so cold launch / SplashView is never blocked or crashed by TCC/BLE init.
     }
 
-    private func setupLeanTracker() {
+    public func startBluetoothScanning() {
+        if central == nil {
+            central = CBCentralManager(delegate: self, queue: .main)
+        } else if central?.state == .poweredOn && !isSimulating && !isConnected {
+            central?.scanForPeripherals(withServices: [serviceUUID])
+        }
+    }
+
+    public func startLeanTracking() {
         leanTracker.onUpdate = { [weak self] leanDeg, lateralG in
             guard let self, !self.isSimulating else { return }
             self.applyLeanSample(leanDeg: leanDeg, lateralG: lateralG)
         }
         leanTracker.start()
+    }
+
+    public func stopLeanTracking() {
+        leanTracker.stop()
     }
 
     public func applyLeanSample(leanDeg: Double, lateralG: Double) {
