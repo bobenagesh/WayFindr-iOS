@@ -36,11 +36,9 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
     private let speechSynthesizer = AVSpeechSynthesizer()
 
     // Bulletproof iOS lock-screen / minimized keep-alive:
-    // Calling AVAudioSession.setActive(true) alone does NOT activate iOS `audio` background mode;
-    // a silent zero-amplitude PCM loop on AVAudioEngine keeps the process alive indefinitely
-    // alongside continuous CoreLocation updates without interrupting or ducking rider music.
-    private var keepAliveAudioEngine: AVAudioEngine?
-    private var keepAlivePlayerNode: AVAudioPlayerNode?
+    // Uses AVAudioPlayer (managed by mediaserverd) instead of AVAudioEngine so Bluetooth HFP/A2DP
+    // audio route changes NEVER throw AVAudioEngine graph/sample-rate NSExceptions.
+    private var keepAliveAudioPlayer: AVAudioPlayer?
     private var isStreamingKeepAliveActive: Bool = false
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
@@ -126,7 +124,19 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
                 self.ensureSilentAudioLoopRunning()
             }
         }
-        lifecycleObservers = [bgObs, fgObs, intObs, resetObs]
+        let routeObs = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.shouldMaintainBackgroundKeepAlive else { return }
+                if self.keepAliveAudioPlayer?.isPlaying != true {
+                    self.ensureSilentAudioLoopRunning()
+                }
+            }
+        }
+        lifecycleObservers = [bgObs, fgObs, intObs, resetObs, routeObs]
     }
 
     private var shouldMaintainBackgroundKeepAlive: Bool {
@@ -239,42 +249,59 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
     }
 
     private func ensureSilentAudioLoopRunning() {
-        if let engine = keepAliveAudioEngine, engine.isRunning, keepAlivePlayerNode?.isPlaying == true {
+        if let player = keepAliveAudioPlayer, player.isPlaying {
             return
         }
         stopSilentAudioLoop()
 
-        let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000) else {
-            return
-        }
-        buffer.frameLength = 16_000
-        if let channelData = buffer.floatChannelData?[0] {
-            // Pure silence (0.0) so rider hears zero noise while iOS keeps the `audio` background assertion active.
-            memset(channelData, 0, Int(buffer.frameLength) * MemoryLayout<Float>.size)
-        }
-
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
-        engine.mainMixerNode.outputVolume = 0.0
         do {
-            try engine.start()
-            player.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
+            let wav = Self.makeSilentWAVData()
+            let player = try AVAudioPlayer(data: wav)
+            player.numberOfLoops = -1
+            player.volume = 0.0
+            player.prepareToPlay()
             player.play()
-            keepAliveAudioEngine = engine
-            keepAlivePlayerNode = player
+            keepAliveAudioPlayer = player
         } catch {
             // Non-fatal on simulator without audio hardware
         }
     }
 
     private func stopSilentAudioLoop() {
-        keepAlivePlayerNode?.stop()
-        keepAliveAudioEngine?.stop()
-        keepAlivePlayerNode = nil
-        keepAliveAudioEngine = nil
+        keepAliveAudioPlayer?.stop()
+        keepAliveAudioPlayer = nil
+    }
+
+    /// Generates a 1-second 8 kHz 16-bit mono pure-silence WAV buffer in memory (16,044 bytes).
+    private static func makeSilentWAVData() -> Data {
+        let sampleRate: UInt32 = 8_000
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let dataSize: UInt32 = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let chunkSize: UInt32 = 36 + dataSize
+        let byteRate: UInt32 = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign: UInt16 = channels * (bitsPerSample / 8)
+
+        var data = Data(capacity: Int(44 + dataSize))
+        func appendLE<T: FixedWidthInteger>(_ val: T) {
+            var le = val.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+        appendLE(chunkSize)
+        data.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
+        data.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
+        appendLE(UInt32(16))
+        appendLE(UInt16(1)) // PCM
+        appendLE(channels)
+        appendLE(sampleRate)
+        appendLE(byteRate)
+        appendLE(blockAlign)
+        appendLE(bitsPerSample)
+        data.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+        appendLE(dataSize)
+        data.append(Data(count: Int(dataSize))) // All zeros = pure silence
+        return data
     }
 
     public func startNavigation(to destination: MargSavedDestination) {

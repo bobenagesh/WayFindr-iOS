@@ -10,6 +10,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 // MARK: - 1. Settings View
 
@@ -25,6 +26,9 @@ public struct SettingsView: View {
     @State private var newVehicleName: String = ""
     @State private var newVehicleSSID: String = "RE_MCM5_"
     @State private var newVehiclePSI: Double = 32.0
+    @State private var frontTagInput: String = ""
+    @State private var rearTagInput: String = ""
+    @State private var copiedFrameID: String?
 
     public init(container: AppContainer) {
         self.container = container
@@ -210,12 +214,120 @@ public struct SettingsView: View {
                     }
 
                     Button {
+                        container.tpmsProvider.clearRawFrames()
                         container.tpmsProvider.startPassiveScanning()
-                        container.diagnosticsLog.record(category: "TPMS", message: "Restarted passive BLE 0xFF TPMS scan.")
+                        container.diagnosticsLog.record(category: "TPMS", message: "Restarted passive BLE 0xFF/0x16 TPMS scan.")
                     } label: {
                         Label("Scan for BLE TPMS Sensors", systemImage: "dot.radiowaves.left.and.right")
                             .font(MargTypography.poppins(13, weight: .semibold))
                             .foregroundStyle(MargPalette.actionBlue)
+                    }
+
+                    // Manual Tag ID Entry (Front & Rear)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Manual BLE Tag ID Pairing")
+                            .font(MargTypography.poppins(12, weight: .bold))
+                        HStack(spacing: 8) {
+                            TextField("Front Tag ID (e.g. A4F91C22)", text: $frontTagInput)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                                .font(.system(size: 12, design: .monospaced))
+                            Button("Save") {
+                                container.pairTPMSSensor(hexID: frontTagInput, to: .front)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .disabled(frontTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        HStack(spacing: 8) {
+                            TextField("Rear Tag ID (e.g. B7D20E41)", text: $rearTagInput)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                                .font(.system(size: 12, design: .monospaced))
+                            Button("Save") {
+                                container.pairTPMSSensor(hexID: rearTagInput, to: .rear)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .disabled(rearTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    // Raw BLE Hex Inspector (0xFF Manufacturer Data & 0x16 Service Data)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Raw BLE Hex Inspector (0xFF / 0x16)")
+                                .font(MargTypography.poppins(12, weight: .bold))
+                            Spacer()
+                            Text("\(tpmsProvider.rawFrames.count) seen")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        if tpmsProvider.rawFrames.isEmpty {
+                            Text("Stand near the bike and spin the wheel or release ~1 PSI to capture raw Bosch BLE packets.")
+                                .font(MargTypography.poppins(11))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(tpmsProvider.rawFrames) { frame in
+                                let isMatch = frame.matchesTagID(tpmsProvider.pairedFrontTagID) || frame.matchesTagID(tpmsProvider.pairedRearTagID)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(frame.localName)
+                                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                            .lineLimit(1)
+                                        if isMatch {
+                                            Text("TAG MATCH")
+                                                .font(.system(size: 9, weight: .heavy))
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(MargPalette.streamingGreen, in: Capsule())
+                                                .foregroundStyle(.black)
+                                        }
+                                        Spacer()
+                                        Text("\(frame.rssi) dBm")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if !frame.manufacturerHex.isEmpty {
+                                        Text("0xFF: \(frame.manufacturerHex)")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(MargPalette.actionBlue)
+                                            .textSelection(.enabled)
+                                    }
+                                    if !frame.serviceDataHex.isEmpty {
+                                        Text("0x16: \(frame.serviceDataHex)")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(.orange)
+                                            .textSelection(.enabled)
+                                    }
+                                    HStack {
+                                        Spacer()
+                                        Button(copiedFrameID == frame.id ? "Copied ✓" : "Copy Hex") {
+                                            let summary = "\(frame.localName) | RSSI \(frame.rssi) | 0xFF: \(frame.manufacturerHex) | 0x16: \(frame.serviceDataHex)"
+                                            UIPasteboard.general.string = summary
+                                            copiedFrameID = frame.id
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    }
+                                }
+                                .padding(8)
+                                .background(
+                                    (isMatch ? MargPalette.streamingGreen.opacity(0.14) : Color.secondary.opacity(0.10)),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                )
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .onAppear {
+                    if frontTagInput.isEmpty {
+                        frontTagInput = tpmsProvider.pairedFrontTagID ?? vehicleStore.activeVehicle?.frontTPMSSensorHexID ?? ""
+                    }
+                    if rearTagInput.isEmpty {
+                        rearTagInput = tpmsProvider.pairedRearTagID ?? vehicleStore.activeVehicle?.rearTPMSSensorHexID ?? ""
                     }
                 }
 
