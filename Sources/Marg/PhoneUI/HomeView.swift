@@ -18,10 +18,12 @@ public struct HomeView: View {
     @ObservedObject private var thermalMonitor: MargThermalMonitor
     @ObservedObject private var vehicleStore: MargVehicleStore
     @ObservedObject private var dashboard: MargDashboardState
+    @ObservedObject private var obdManager: OBDManager
 
     @State private var isTroubleshootPresented = false
     @State private var isDestinationsPresented = false
     @State private var isRidesPresented = false
+    @State private var isTelemetryPresented = false
     @State private var isWallpapersPresented = false
     @State private var isSettingsPresented = false
     @State private var isDiagnosticsPresented = false
@@ -32,6 +34,7 @@ public struct HomeView: View {
         self.thermalMonitor = container.thermalMonitor
         self.vehicleStore = container.vehicleStore
         self.dashboard = container.dashboard
+        self.obdManager = container.obdManager
     }
 
     private var reduceShaders: Bool { thermalMonitor.shouldReduceGlassShaders }
@@ -70,6 +73,7 @@ public struct HomeView: View {
                         troubleshootingLink
                         activeNavigationCard
                         twoColumnActionGrid
+                        obdTelemetryQuickCard
                         idleWallpaperQuickCard
                     }
                     .padding(.horizontal, 18)
@@ -86,6 +90,11 @@ public struct HomeView: View {
         }
         .sheet(isPresented: $isRidesPresented) {
             RidesView(container: container)
+        }
+        .sheet(isPresented: $isTelemetryPresented) {
+            NavigationStack {
+                TelemetryDashboardView(obd: container.obdManager)
+            }
         }
         .sheet(isPresented: $isWallpapersPresented) {
             IdleWallpaperSheet(container: container)
@@ -366,6 +375,54 @@ public struct HomeView: View {
             .padding(16)
             .margLiquidGlass(
                 in: RoundedRectangle(cornerRadius: 20, style: .continuous),
+                transparency: glassAlpha,
+                interactive: true,
+                reduceShaders: reduceShaders
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var obdTelemetryQuickCard: some View {
+        Button {
+            isTelemetryPresented = true
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.cyan.opacity(0.16))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: "gauge.with.dots.needle.67percent")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.cyan)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("OBD-II Telemetry")
+                        .font(MargTypography.poppins(14, weight: .bold))
+                    Text(
+                        obdManager.isConnected
+                            ? "\(obdManager.telemetry.rpm) RPM • Gear \(obdManager.telemetry.gear) • \(obdManager.telemetry.coolantTempC)°C"
+                            : "Vgate iCar Pro 2S • Tap to open tachometer"
+                    )
+                    .font(MargTypography.poppins(12, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+
+                Spacer()
+
+                Text(obdManager.isConnected ? "LIVE" : "Open")
+                    .font(MargTypography.poppins(12, weight: .bold))
+                    .foregroundStyle(obdManager.isConnected ? MargPalette.streamingGreen : MargPalette.actionBlue)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(MargPalette.actionBlue)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .margLiquidGlass(
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous),
                 transparency: glassAlpha,
                 interactive: true,
                 reduceShaders: reduceShaders

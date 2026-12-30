@@ -55,6 +55,10 @@
     <string>Saarathi lets you choose photos from your library for idle Royal Enfield Tripper Dash wallpapers.</string>
     <key>NSAppleMusicUsageDescription</key>
     <string>Saarathi forwards active song title, album, artist, and album art to your Tripper Dash with handlebar playback controls.</string>
+    <key>UIFileSharingEnabled</key>
+    <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
     <key>UIBackgroundModes</key>
     <array>
         <string>location</string>

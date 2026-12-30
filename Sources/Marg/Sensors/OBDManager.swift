@@ -43,9 +43,12 @@ public enum OBDFirewallRejection: Error, LocalizedError, Sendable {
 }
 
 /// Strict read-only CAN bus firewall (zero-regex hot path).
+/// Allows standard + compact AT init commands, Mode 01 live PIDs (including single-frame `010C1`),
+/// and stationary-only Mode 03 DTC scans (<= 0.5 km/h); hard-blocks Mode 04 & CAN writes.
 public actor OBDCommandFirewall {
     private static let allowedAT: Set<String> = [
-        "AT Z", "AT E0", "AT L0", "AT S0", "AT H0", "AT SP 0", "AT SP 6", "AT RV", "AT DP"
+        "AT Z", "AT E0", "AT L0", "AT S0", "AT H0", "AT SP 0", "AT SP 6", "AT RV", "AT DP",
+        "ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0", "ATSP6", "ATRV", "ATDP"
     ]
 
     public init() {}
@@ -55,73 +58,23 @@ public actor OBDCommandFirewall {
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
             .uppercased()
+        let compact = normalized.replacingOccurrences(of: " ", with: "")
 
-        if normalized.hasPrefix("04") || normalized.hasPrefix("AT SH") || normalized.hasPrefix("AT CRA") {
+        if compact.hasPrefix("04") || compact.hasPrefix("ATSH") || compact.hasPrefix("ATCRA") {
             throw OBDFirewallRejection.writeBlocked(normalized)
         }
-        if Self.allowedAT.contains(normalized) {
-            return normalized
+        if Self.allowedAT.contains(normalized) || Self.allowedAT.contains(compact) {
+            return rawCommand.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         }
-        if normalized.hasPrefix("01 ") {
-            return normalized
+        if normalized.hasPrefix("01 ") || (compact.hasPrefix("01") && compact.count >= 4 && compact.count <= 6 && compact.allSatisfy(\.isHexDigit)) {
+            return rawCommand.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         }
-        if normalized == "03" {
+        if compact == "03" {
             guard vehicleSpeedKmh <= 0.5 else {
                 throw OBDFirewallRejection.dtcBlockedWhileMoving(vehicleSpeedKmh)
             }
-            return normalized
+            return "03"
         }
         throw OBDFirewallRejection.notAllowlisted(normalized)
-    }
-}
-
-@MainActor
-public final class OBDManager: ObservableObject {
-    @Published public private(set) var snapshot = OBDLiveSnapshot()
-    @Published public private(set) var statusLabel: String = "Standby (BLE Ready)"
-
-    public let firewall = OBDCommandFirewall()
-
-    /// Standard Mode 01 motorcycle PIDs polled through `OBDCommandFirewall`.
-    public static let livePIDCommands: [String] = [
-        "01 0C", // RPM
-        "01 0D", // Vehicle speed
-        "01 05", // Coolant temp
-        "01 11", // Throttle position
-        "01 0F", // Intake air temp
-        "01 42", // Control module voltage
-        "01 2F"  // Fuel tank level
-    ]
-
-    public init() {}
-
-    public func sendReadOnlyCommand(_ rawCommand: String) async throws -> String {
-        try await firewall.validate(rawCommand: rawCommand, vehicleSpeedKmh: snapshot.speedKmh)
-    }
-
-    public func ingestParsedPID(pidHex: String, bytes: [UInt8]) {
-        var next = snapshot
-        switch pidHex.uppercased() {
-        case "0C" where bytes.count >= 2:
-            next.rpm = Double((Int(bytes[0]) * 256) + Int(bytes[1])) / 4.0
-        case "0D" where !bytes.isEmpty:
-            next.speedKmh = Double(bytes[0])
-        case "05" where !bytes.isEmpty:
-            next.coolantTempC = Double(bytes[0]) - 40.0
-        case "11" where !bytes.isEmpty:
-            next.throttlePercent = (Double(bytes[0]) * 100.0) / 255.0
-        case "0F" where !bytes.isEmpty:
-            next.intakeAirTempC = Double(bytes[0]) - 40.0
-        case "42" where bytes.count >= 2:
-            next.batteryVoltage = Double((Int(bytes[0]) * 256) + Int(bytes[1])) / 1000.0
-        case "2F" where !bytes.isEmpty:
-            next.fuelLevelPercent = (Double(bytes[0]) * 100.0) / 255.0
-        default:
-            return
-        }
-        next.isConnected = true
-        next.updatedAt = Date()
-        snapshot = next
-        statusLabel = "Connected (Read-Only)"
     }
 }

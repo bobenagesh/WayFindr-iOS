@@ -25,7 +25,10 @@ let package = Package(
                 .product(name: "MapLibre", package: "maplibre-gl-native-distribution")
             ],
             path: "Sources/Marg",
-            exclude: ["App/MargApp.swift"]
+            exclude: [
+                "App/MargApp.swift",
+                "OBDTelemetry/ANTIGRAVITY_INTEGRATION.md"
+            ]
         )
     ]
 )
