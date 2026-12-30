@@ -391,13 +391,13 @@ public struct InAppMapLocationPickerSheet: View {
 
     private func reverseGeocode(_ coord: CLLocationCoordinate2D) {
         let loc = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
-        CLGeocoder().reverseGeocodeLocation(loc) { placemarks, _ in
-            guard let place = placemarks?.first else { return }
+        Task {
+            guard let place = try? await CLGeocoder().reverseGeocodeLocation(loc).first else { return }
             let title = place.name ?? place.subLocality ?? place.locality ?? "Dropped Map Pin"
             let sub = [place.subLocality, place.locality, place.administrativeArea]
                 .compactMap { $0 }
                 .joined(separator: ", ")
-            Task { @MainActor in
+            await MainActor.run {
                 pinnedTitle = title
                 pinnedSubtitle = sub.isEmpty ? MargSanitizedLogger.redactCoordinate(lat: coord.latitude, lon: coord.longitude) : sub
             }

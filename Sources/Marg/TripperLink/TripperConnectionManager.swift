@@ -29,11 +29,9 @@ public final class TripperConnectionManager: ObservableObject {
     private let socket = K1GUDPSocket()
     private let rollingSeq = K1GRollingSequence(start: 0)
     nonisolated(unsafe) private let pathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
-    private let monitorQueue = DispatchQueue(label: "com.marg.tripper.wifi.monitor", qos: .utility)
 
     private var connectTask: Task<Void, Never>?
     nonisolated(unsafe) private var heartbeatTimer: DispatchSourceTimer?
-    private let heartbeatQueue = DispatchQueue(label: "com.marg.tripper.heartbeat", qos: .userInitiated)
     nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
     private var activeSSID: String = ""
     private var pendingModulus: Data?
@@ -127,7 +125,7 @@ public final class TripperConnectionManager: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             self.updatePhase(.discovering)
-            let detectedSSID = await self.fetchCurrentWiFiSSID()
+            let detectedSSID = await Self.fetchCurrentWiFiSSID()
             self.currentWiFiSSID = detectedSSID
 
             if let ssid = detectedSSID,
@@ -313,37 +311,37 @@ public final class TripperConnectionManager: ObservableObject {
 
     private func startHeartbeatAndWatchdog(ssid: String) {
         heartbeatTimer?.cancel()
-        let timer = DispatchSource.makeTimerSource(queue: heartbeatQueue)
+        // CRITICAL Swift 6 safety: schedule on `.main` because `setEventHandler` takes a non-@Sendable
+        // block inside @MainActor, which traps with `_dispatch_assert_queue_fail` on background queues.
+        let timer = DispatchSource.makeTimerSource(queue: .main)
         let intervalMs = Int((K1GConstants.heartbeatIntervalSec * 1000.0).rounded())
         timer.schedule(deadline: .now() + .milliseconds(intervalMs), repeating: .milliseconds(intervalMs), leeway: .milliseconds(100))
         timer.setEventHandler { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.phase.isConnectedOrStreaming else { return }
+            guard let self, self.phase.isConnectedOrStreaming else { return }
 
-                let silence = Date().timeIntervalSince(self.telemetryStore.lastRxTimestamp)
-                if self.telemetryStore.lastRxTimestamp != .distantPast && silence > K1GConstants.rxSilenceTimeoutSec {
-                    self.logStore?.record(category: "WiFi", message: "Dash silent >\(Int(K1GConstants.rxSilenceTimeoutSec))s; triggering automatic reconnect to \(ssid).")
-                    if self.autoReconnectEnabled {
-                        self.connectToConfirmedVehicle(ssid: ssid)
-                    } else {
-                        self.disconnect(manual: true)
-                    }
-                    return
+            let silence = Date().timeIntervalSince(self.telemetryStore.lastRxTimestamp)
+            if self.telemetryStore.lastRxTimestamp != .distantPast && silence > K1GConstants.rxSilenceTimeoutSec {
+                self.logStore?.record(category: "WiFi", message: "Dash silent >\(Int(K1GConstants.rxSilenceTimeoutSec))s; triggering automatic reconnect to \(ssid).")
+                if self.autoReconnectEnabled {
+                    self.connectToConfirmedVehicle(ssid: ssid)
+                } else {
+                    self.disconnect(manual: true)
                 }
-
-                let batteryPct = UIDevice.current.batteryLevel >= 0 ? Int((UIDevice.current.batteryLevel * 100).rounded()) : 85
-                let charging = (UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full)
-                self.socket.send(
-                    K1GPacketCodec.makeHeartbeat0044(
-                        seq: self.rollingSeq.next(),
-                        batteryPercent: batteryPct,
-                        gpsOn: self.dashboard?.gpsAccuracyMeters != nil,
-                        isCharging: charging
-                    )
-                )
-                self.socket.send(K1GPacketCodec.makeMetadata0030(seq: self.rollingSeq.next()))
-                self.mirrorTelemetryToDashboard()
+                return
             }
+
+            let batteryPct = UIDevice.current.batteryLevel >= 0 ? Int((UIDevice.current.batteryLevel * 100).rounded()) : 85
+            let charging = (UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full)
+            self.socket.send(
+                K1GPacketCodec.makeHeartbeat0044(
+                    seq: self.rollingSeq.next(),
+                    batteryPercent: batteryPct,
+                    gpsOn: self.dashboard?.gpsAccuracyMeters != nil,
+                    isCharging: charging
+                )
+            )
+            self.socket.send(K1GPacketCodec.makeMetadata0030(seq: self.rollingSeq.next()))
+            self.mirrorTelemetryToDashboard()
         }
         heartbeatTimer = timer
         timer.resume()
@@ -409,7 +407,8 @@ public final class TripperConnectionManager: ObservableObject {
         #endif
     }
 
-    private func fetchCurrentWiFiSSID() async -> String? {
+    /// Must be `nonisolated` so `NEHotspotNetwork.fetchCurrent`'s XPC callback block does not inherit `@MainActor`.
+    private nonisolated static func fetchCurrentWiFiSSID() async -> String? {
         #if canImport(NetworkExtension) && !targetEnvironment(simulator)
         return await withCheckedContinuation { cont in
             NEHotspotNetwork.fetchCurrent { network in
@@ -425,11 +424,9 @@ public final class TripperConnectionManager: ObservableObject {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let satisfied = (path.status == .satisfied)
             let onSubnet = satisfied && (Self.currentWiFiIPv4()?.hasPrefix("192.168.1.") == true)
-            Task { @MainActor [weak self] in
-                self?.isOnTripperSubnet = onSubnet
-            }
+            self?.isOnTripperSubnet = onSubnet
         }
-        pathMonitor.start(queue: monitorQueue)
+        pathMonitor.start(queue: .main)
     }
 
     private nonisolated static func currentWiFiIPv4() -> String? {

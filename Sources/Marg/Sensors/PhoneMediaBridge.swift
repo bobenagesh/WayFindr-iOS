@@ -202,7 +202,7 @@ public final class PhoneMediaBridge: ObservableObject {
     public func answerIncomingCall() {
         guard case .incoming(let name, let number, let uuid) = callStatus else { return }
         let tx = CXTransaction(action: CXAnswerCallAction(call: uuid))
-        callController.request(tx) { [weak self] _ in
+        Self.submitCallTransaction(callController, transaction: tx) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.callStatus = .active(callerName: name, callerNumber: number, uuid: uuid)
@@ -220,12 +220,23 @@ public final class PhoneMediaBridge: ObservableObject {
         }
         guard let uuid else { return }
         let tx = CXTransaction(action: CXEndCallAction(call: uuid))
-        callController.request(tx) { [weak self] _ in
+        Self.submitCallTransaction(callController, transaction: tx) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.callStatus = .idle
                 self.onCallStatusChanged?(.idle)
             }
+        }
+    }
+
+    /// Nonisolated wrapper so CallKit's background XPC completion block never inherits `@MainActor`.
+    private nonisolated static func submitCallTransaction(
+        _ controller: CXCallController,
+        transaction: CXTransaction,
+        onDone: @escaping @Sendable () -> Void
+    ) {
+        controller.request(transaction) { _ in
+            onDone()
         }
     }
 

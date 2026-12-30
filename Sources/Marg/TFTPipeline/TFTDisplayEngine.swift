@@ -16,6 +16,11 @@ import CoreVideo
 import Foundation
 import UIKit
 
+public struct SendablePixelBuffer: @unchecked Sendable {
+    public let buffer: CVPixelBuffer
+    public init(_ buffer: CVPixelBuffer) { self.buffer = buffer }
+}
+
 public final class TFTDisplayEngine: @unchecked Sendable {
     private let renderQueue = DispatchQueue(label: "com.marg.tft.render", qos: .userInteractive)
     private let width: Int = K1GConstants.videoWidth
@@ -33,8 +38,10 @@ public final class TFTDisplayEngine: @unchecked Sendable {
     private let snapshotLock = NSLock()
     private var latestSnapshot = TFTRenderSnapshot()
 
-    public var onFrameReady: ((CVPixelBuffer, Int) -> Void)?
-    public var onProjectionLatchTick: (() -> Void)?
+    // MUST be `@Sendable` so closures assigned from `@MainActor AppContainer` do NOT inherit
+    // `@MainActor` isolation when invoked on `renderQueue`!
+    public var onFrameReady: (@Sendable (SendablePixelBuffer, Int) -> Void)?
+    public var onProjectionLatchTick: (@Sendable () -> Void)?
 
     public init() {
         if let url = Bundle.main.url(forResource: "himalayan450_marker", withExtension: "png")
@@ -156,7 +163,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
 
-        onFrameReady?(pb, currentFPS)
+        onFrameReady?(SendablePixelBuffer(pb), currentFPS)
         if frameTick % max(1, currentFPS) == 1 {
             onProjectionLatchTick?()
         }

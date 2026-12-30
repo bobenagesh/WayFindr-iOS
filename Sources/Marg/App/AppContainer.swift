@@ -252,8 +252,8 @@ public final class AppContainer {
     private func wireStage5TFTPipeline() {
         // Off-main direct handoff from CoreGraphics renderQueue -> VideoToolbox encodeQueue
         let streamer = h264Streamer
-        tftEngine.onFrameReady = { pixelBuffer, targetFPS in
-            streamer.encode(pixelBuffer: pixelBuffer, targetFPS: targetFPS)
+        tftEngine.onFrameReady = { sendablePB, targetFPS in
+            streamer.encode(pixelBuffer: sendablePB.buffer, targetFPS: targetFPS)
         }
 
         tftEngine.onProjectionLatchTick = { [weak self] in
