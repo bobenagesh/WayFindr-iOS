@@ -6,7 +6,6 @@ import Foundation
 @MainActor
 public final class MotionLeanTracker {
     private let motionManager = CMMotionManager()
-    private let queue = OperationQueue()
 
     private var zeroOffsetDeg: Double = 0.0
     private var lastRawRollDeg: Double = 0.0
@@ -15,10 +14,7 @@ public final class MotionLeanTracker {
 
     public var onUpdate: ((Double, Double) -> Void)? // (leanDeg, lateralG)
 
-    public init() {
-        queue.name = "com.obdtelemetry.coremotion"
-        queue.maxConcurrentOperationCount = 1
-    }
+    public init() {}
 
     public var isAvailable: Bool {
         motionManager.isDeviceMotionAvailable
@@ -28,8 +24,10 @@ public final class MotionLeanTracker {
         guard motionManager.isDeviceMotionAvailable, !motionManager.isDeviceMotionActive else { return }
 
         motionManager.deviceMotionUpdateInterval = 1.0 / 30.0 // 30 Hz
-        motionManager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: queue) { [weak self] motion, _ in
-            guard let motion else { return }
+        // Deliver directly on OperationQueue.main so Swift 6 @MainActor executor assertion
+        // always succeeds (passing a background OperationQueue traps with _dispatch_assert_queue_fail).
+        motionManager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] motion, _ in
+            guard let self, let motion else { return }
 
             // Gravity vector gives reliable bank/lean angle for a portrait-mounted phone
             // atan2(gravity.x, -gravity.y) -> 0 deg upright, negative = left lean, positive = right lean
@@ -37,13 +35,10 @@ public final class MotionLeanTracker {
             let rawDeg = rawRad * (180.0 / .pi)
             let lateralG = motion.userAcceleration.x
 
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.lastRawRollDeg = rawDeg
-                let calibrated = max(-65.0, min(65.0, rawDeg - self.zeroOffsetDeg))
-                self.smoothedLeanDeg = (self.smoothingAlpha * calibrated) + ((1.0 - self.smoothingAlpha) * self.smoothedLeanDeg)
-                self.onUpdate?(self.smoothedLeanDeg, lateralG)
-            }
+            self.lastRawRollDeg = rawDeg
+            let calibrated = max(-65.0, min(65.0, rawDeg - self.zeroOffsetDeg))
+            self.smoothedLeanDeg = (self.smoothingAlpha * calibrated) + ((1.0 - self.smoothingAlpha) * self.smoothedLeanDeg)
+            self.onUpdate?(self.smoothedLeanDeg, lateralG)
         }
     }
 
