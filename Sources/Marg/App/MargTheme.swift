@@ -151,13 +151,15 @@ public enum MargNavigationMarkerStyle: String, CaseIterable, Codable, Sendable, 
 public enum MargMapProviderOption: String, CaseIterable, Codable, Sendable, Identifiable {
     case osm = "OSM"
     case googleMaps = "Google"
+    case appleMaps = "Apple"
 
     public var id: String { rawValue }
 
     public var displayTitle: String {
         switch self {
-        case .osm: return "OpenStreetMap"
+        case .osm: return "OSM"
         case .googleMaps: return "Google Maps"
+        case .appleMaps: return "Apple Maps"
         }
     }
 }

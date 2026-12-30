@@ -70,6 +70,10 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
     public var albumArtCGImage: CGImage?
     public var callStatus: MargCallStatus
     public var missedCallsCount: Int
+    public var recentCalls: [MargCallHistoryItem]
+    public var missedCalls: [MargCallHistoryItem]
+    public var phoneSubTab: MargPhoneSubTab
+    public var phoneListCursor: Int
     public var weather: MargWeatherSnapshot
     public var obd: OBDLiveSnapshot
     public var bike: BikeInboundTelemetry
@@ -102,6 +106,10 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
         albumArtCGImage: CGImage? = nil,
         callStatus: MargCallStatus = .idle,
         missedCallsCount: Int = 0,
+        recentCalls: [MargCallHistoryItem] = [],
+        missedCalls: [MargCallHistoryItem] = [],
+        phoneSubTab: MargPhoneSubTab = .incoming,
+        phoneListCursor: Int = 0,
         weather: MargWeatherSnapshot = MargWeatherSnapshot(),
         obd: OBDLiveSnapshot = OBDLiveSnapshot(),
         bike: BikeInboundTelemetry = BikeInboundTelemetry(),
@@ -133,6 +141,10 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
         self.albumArtCGImage = albumArtCGImage
         self.callStatus = callStatus
         self.missedCallsCount = missedCallsCount
+        self.recentCalls = recentCalls
+        self.missedCalls = missedCalls
+        self.phoneSubTab = phoneSubTab
+        self.phoneListCursor = phoneListCursor
         self.weather = weather
         self.obd = obd
         self.bike = bike

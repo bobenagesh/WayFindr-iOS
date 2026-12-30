@@ -127,6 +127,15 @@ public final class AppContainer {
             self?.phoneMedia.rejectOrEndCall()
             self?.diagnosticsLog.record(category: "Call", message: "Joystick DOWN: Reject / end call.")
         }
+        joystickRouter.onPhoneCallBack = { [weak self] tab, cursor in
+            guard let self else { return }
+            let list = (tab == .missed) ? self.phoneMedia.missedCalls : self.phoneMedia.recentCalls
+            guard !list.isEmpty else { return }
+            let idx = min(max(0, cursor), list.count - 1)
+            let item = list[idx]
+            self.phoneMedia.callBack(item: item)
+            self.diagnosticsLog.record(category: "Call", message: "Joystick CENTER: Calling back \(item.callerName).")
+        }
         joystickRouter.onNextTrack = { [weak self] in
             self?.phoneMedia.nextTrack()
         }
@@ -195,7 +204,9 @@ public final class AppContainer {
             self?.pushTFTSnapshot()
             self?.diagnosticsLog.record(category: "Nav", message: "Navigation rider marker switched to \(style.rawValue).")
         }
+        applyMapProviderSelection(appearance.mapProvider)
         appearance.onMapProviderChanged = { [weak self] provider in
+            self?.applyMapProviderSelection(provider)
             self?.pushTFTSnapshot()
             self?.diagnosticsLog.record(category: "Map", message: "Map provider switched to \(provider.displayTitle) (Phone & TFT).")
         }
@@ -217,6 +228,15 @@ public final class AppContainer {
         }
         navigationCoordinator.onLocationUpdated = { [weak self] loc in
             self?.onCarPlayLocationUpdated?(loc)
+        }
+    }
+
+    private func applyMapProviderSelection(_ provider: MargMapProviderOption) {
+        switch provider {
+        case .appleMaps:
+            navigationCoordinator.mapProvider = AppleMapsProvider()
+        case .osm, .googleMaps:
+            navigationCoordinator.mapProvider = OSRMAndOpenFreeMapProvider()
         }
     }
 
@@ -303,6 +323,10 @@ public final class AppContainer {
             albumArtCGImage: phoneMedia.albumArtwork?.cgImage,
             callStatus: phoneMedia.callStatus,
             missedCallsCount: phoneMedia.missedCallsCount,
+            recentCalls: phoneMedia.recentCalls,
+            missedCalls: phoneMedia.missedCalls,
+            phoneSubTab: joystickRouter.phoneSubTab,
+            phoneListCursor: joystickRouter.phoneListCursor,
             weather: weatherProvider.weather,
             obd: obdManager.snapshot,
             bike: tripperConnection.telemetryStore.telemetry,

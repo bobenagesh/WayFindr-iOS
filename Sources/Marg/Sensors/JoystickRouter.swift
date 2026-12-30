@@ -19,12 +19,15 @@ public final class JoystickRouter: ObservableObject {
     @Published public var activeScreen: TripperDashScreen = .navigation
     @Published public var isMenuDrawerOpen: Bool = false
     @Published public var menuCursorIndex: Int = 0
+    @Published public var phoneSubTab: MargPhoneSubTab = .incoming
+    @Published public var phoneListCursor: Int = 0
     @Published public var showTPMSInBar: Bool = false
     @Published public private(set) var lastActionSummary: String = "Ready"
 
     public var isCallVisibleProvider: (() -> Bool)?
     public var onAnswerCall: (() -> Void)?
     public var onRejectOrEndCall: (() -> Void)?
+    public var onPhoneCallBack: ((MargPhoneSubTab, Int) -> Void)?
     public var onNextTrack: (() -> Void)?
     public var onPrevTrack: (() -> Void)?
     public var onTogglePlayPause: (() -> Void)?
@@ -137,12 +140,41 @@ public final class JoystickRouter: ObservableObject {
 
         case .phone:
             switch key {
+            case .left:
+                let tabs = MargPhoneSubTab.allCases
+                if let idx = tabs.firstIndex(of: phoneSubTab) {
+                    phoneSubTab = tabs[(idx + tabs.count - 1) % tabs.count]
+                    phoneListCursor = 0
+                    lastActionSummary = "Phone: \(phoneSubTab.rawValue)"
+                }
+            case .right:
+                let tabs = MargPhoneSubTab.allCases
+                if let idx = tabs.firstIndex(of: phoneSubTab) {
+                    phoneSubTab = tabs[(idx + 1) % tabs.count]
+                    phoneListCursor = 0
+                    lastActionSummary = "Phone: \(phoneSubTab.rawValue)"
+                }
             case .up:
-                lastActionSummary = "Phone: Answer"
-                onAnswerCall?()
+                if phoneSubTab == .incoming {
+                    lastActionSummary = "Phone: Answer"
+                    onAnswerCall?()
+                } else {
+                    phoneListCursor = max(0, phoneListCursor - 1)
+                    lastActionSummary = "Phone: Scroll Up"
+                }
             case .down:
-                lastActionSummary = "Phone: End Call"
-                onRejectOrEndCall?()
+                if phoneSubTab == .incoming {
+                    lastActionSummary = "Phone: End Call"
+                    onRejectOrEndCall?()
+                } else {
+                    phoneListCursor = min(9, phoneListCursor + 1)
+                    lastActionSummary = "Phone: Scroll Down"
+                }
+            case .centerTap:
+                if phoneSubTab != .incoming {
+                    lastActionSummary = "Phone: Call Back"
+                    onPhoneCallBack?(phoneSubTab, phoneListCursor)
+                }
             default:
                 break
             }

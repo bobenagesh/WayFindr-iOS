@@ -27,6 +27,37 @@ public struct MargMediaTrack: Equatable, Sendable {
     }
 }
 
+public enum MargPhoneSubTab: String, CaseIterable, Sendable {
+    case incoming = "Incoming"
+    case recent = "Recent"
+    case missed = "Missed"
+}
+
+public struct MargCallHistoryItem: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public var callerName: String
+    public var callerNumber: String
+    public var relativeTimeLabel: String
+    public var isOutgoing: Bool
+    public var isMissed: Bool
+
+    public init(
+        id: UUID = UUID(),
+        callerName: String,
+        callerNumber: String = "",
+        relativeTimeLabel: String = "Just now",
+        isOutgoing: Bool = false,
+        isMissed: Bool = false
+    ) {
+        self.id = id
+        self.callerName = callerName
+        self.callerNumber = callerNumber
+        self.relativeTimeLabel = relativeTimeLabel
+        self.isOutgoing = isOutgoing
+        self.isMissed = isMissed
+    }
+}
+
 public enum MargCallStatus: Equatable, Sendable {
     case idle
     case incoming(callerName: String, callerNumber: String, uuid: UUID)
@@ -76,6 +107,8 @@ public final class PhoneMediaBridge: ObservableObject {
     @Published public private(set) var albumArtwork: UIImage?
     @Published public private(set) var callStatus: MargCallStatus = .idle
     @Published public private(set) var missedCallsCount: Int = 0
+    @Published public private(set) var recentCalls: [MargCallHistoryItem] = []
+    @Published public private(set) var missedCalls: [MargCallHistoryItem] = []
     @Published public private(set) var volumePercent: Int = 70
 
     public var onTrackChanged: ((MargMediaTrack) -> Void)?
@@ -238,12 +271,44 @@ public final class PhoneMediaBridge: ObservableObject {
         #endif
     }
 
+    public func callBack(item: MargCallHistoryItem) {
+        let digits = item.callerNumber.filter { $0.isNumber || $0 == "+" }
+        guard !digits.isEmpty, let url = URL(string: "tel://\(digits)") else { return }
+        #if !targetEnvironment(simulator)
+        UIApplication.shared.open(url)
+        #endif
+    }
+
     private func setupCallObserver() {
         callProxy = MargCallObserverProxy { [weak self] status in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if case .incoming = self.callStatus, case .idle = status {
+                let fmt = DateFormatter()
+                fmt.dateFormat = "HH:mm"
+                let stamp = fmt.string(from: Date())
+                if case .incoming(let name, let number, _) = self.callStatus, case .idle = status {
                     self.missedCallsCount += 1
+                    let entry = MargCallHistoryItem(
+                        callerName: name,
+                        callerNumber: number,
+                        relativeTimeLabel: stamp,
+                        isOutgoing: false,
+                        isMissed: true
+                    )
+                    self.missedCalls.insert(entry, at: 0)
+                    if self.missedCalls.count > 10 { self.missedCalls.removeLast() }
+                    self.recentCalls.insert(entry, at: 0)
+                    if self.recentCalls.count > 15 { self.recentCalls.removeLast() }
+                } else if case .active(let name, let number, _) = self.callStatus, case .idle = status {
+                    let entry = MargCallHistoryItem(
+                        callerName: name,
+                        callerNumber: number,
+                        relativeTimeLabel: stamp,
+                        isOutgoing: true,
+                        isMissed: false
+                    )
+                    self.recentCalls.insert(entry, at: 0)
+                    if self.recentCalls.count > 15 { self.recentCalls.removeLast() }
                 }
                 self.callStatus = status
                 self.onCallStatusChanged?(status)

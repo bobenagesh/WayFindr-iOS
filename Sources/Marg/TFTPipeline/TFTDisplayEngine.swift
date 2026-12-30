@@ -329,31 +329,40 @@ public final class TFTDisplayEngine: @unchecked Sendable {
     private func drawNavigationScreen(in ctx: CGContext, fullRect: CGRect, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
         let nav = snapshot.navigation
         let isGoogle = (snapshot.mapProvider == .googleMaps)
+        let isApple = (snapshot.mapProvider == .appleMaps)
 
-        // 1. Full-bleed styled vector map canvas across 526x300 (OSM vs Google palette)
+        // 1. Full-bleed styled vector map canvas across 526x300 (OSM vs Google vs Apple Maps palette)
         let mapBg: UIColor
         let roadColor: UIColor
         let routeColor: UIColor
         if snapshot.isLightTheme {
-            mapBg = isGoogle
-                ? UIColor(red: 0.94, green: 0.95, blue: 0.94, alpha: 1)
-                : UIColor(red: 0.95, green: 0.96, blue: 0.98, alpha: 1)
-            roadColor = isGoogle
-                ? UIColor(red: 1.0, green: 0.92, blue: 0.65, alpha: 1)
-                : UIColor(red: 0.82, green: 0.86, blue: 0.91, alpha: 1)
-            routeColor = isGoogle
-                ? UIColor(red: 0.10, green: 0.45, blue: 0.91, alpha: 1)
-                : UIColor(red: 0.01, green: 0.52, blue: 0.78, alpha: 1)
+            if isApple {
+                mapBg = UIColor(red: 0.96, green: 0.96, blue: 0.94, alpha: 1)
+                roadColor = UIColor(red: 0.85, green: 0.87, blue: 0.90, alpha: 1)
+                routeColor = UIColor(red: 0.00, green: 0.48, blue: 1.00, alpha: 1) // Apple Maps Blue
+            } else if isGoogle {
+                mapBg = UIColor(red: 0.94, green: 0.95, blue: 0.94, alpha: 1)
+                roadColor = UIColor(red: 1.0, green: 0.92, blue: 0.65, alpha: 1)
+                routeColor = UIColor(red: 0.10, green: 0.45, blue: 0.91, alpha: 1)
+            } else {
+                mapBg = UIColor(red: 0.95, green: 0.96, blue: 0.98, alpha: 1)
+                roadColor = UIColor(red: 0.82, green: 0.86, blue: 0.91, alpha: 1)
+                routeColor = UIColor(red: 0.01, green: 0.52, blue: 0.78, alpha: 1)
+            }
         } else {
-            mapBg = isGoogle
-                ? UIColor(red: 0.11, green: 0.14, blue: 0.18, alpha: 1)
-                : UIColor(red: 0.05, green: 0.08, blue: 0.13, alpha: 1)
-            roadColor = isGoogle
-                ? UIColor(red: 0.22, green: 0.27, blue: 0.34, alpha: 1)
-                : UIColor(red: 0.12, green: 0.17, blue: 0.25, alpha: 1)
-            routeColor = isGoogle
-                ? UIColor(red: 0.26, green: 0.52, blue: 0.96, alpha: 1)
-                : UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1)
+            if isApple {
+                mapBg = UIColor(red: 0.07, green: 0.09, blue: 0.15, alpha: 1)
+                roadColor = UIColor(red: 0.18, green: 0.22, blue: 0.31, alpha: 1)
+                routeColor = UIColor(red: 0.04, green: 0.52, blue: 1.00, alpha: 1) // Apple Maps Dark Blue
+            } else if isGoogle {
+                mapBg = UIColor(red: 0.11, green: 0.14, blue: 0.18, alpha: 1)
+                roadColor = UIColor(red: 0.22, green: 0.27, blue: 0.34, alpha: 1)
+                routeColor = UIColor(red: 0.26, green: 0.52, blue: 0.96, alpha: 1)
+            } else {
+                mapBg = UIColor(red: 0.05, green: 0.08, blue: 0.13, alpha: 1)
+                roadColor = UIColor(red: 0.12, green: 0.17, blue: 0.25, alpha: 1)
+                routeColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1)
+            }
         }
         ctx.setFillColor(mapBg.cgColor)
         ctx.fill(fullRect)
@@ -409,7 +418,8 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         drawText(distStr, in: CGRect(x: cardRect.minX + 44, y: cardRect.minY + 7, width: 100, height: 20), font: MargTypography.uiPoppins(16, weight: .bold), color: .white, alignment: .left)
 
         // Provider + GPS tag
-        let provTag = "\(snapshot.mapProvider.rawValue) • \(nav.isOffRoute ? "REROUTE" : "GPS")"
+        let provName = (snapshot.mapProvider == .appleMaps) ? "Apple Maps" : snapshot.mapProvider.rawValue
+        let provTag = "\(provName) • \(nav.isOffRoute ? "REROUTE" : "GPS")"
         drawText(provTag, in: CGRect(x: cardRect.minX + 144, y: cardRect.minY + 10, width: 88, height: 14), font: MargTypography.uiPoppins(9.5, weight: .bold), color: nav.isOffRoute ? .systemOrange : UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1), alignment: .right)
 
         drawText(nav.instructionText, in: CGRect(x: cardRect.minX + 44, y: cardRect.minY + 28, width: 188, height: 16), font: MargTypography.uiPoppins(11.5, weight: .semibold), color: UIColor(white: 0.88, alpha: 1), alignment: .left)
@@ -514,11 +524,33 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             }
         }
 
+        // Subtle bottom scrim so the bottom-aligned clock stays razor-sharp above the OEM Golden Line
+        let scrimRect = CGRect(x: 0, y: fullRect.maxY - 122, width: fullRect.width, height: 122)
+        if let scrim = CGGradient(
+            colorsSpace: colorSpace,
+            colors: [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.80).cgColor] as CFArray,
+            locations: [0.0, 1.0]
+        ) {
+            ctx.drawLinearGradient(scrim, start: CGPoint(x: fullRect.midX, y: scrimRect.minY), end: CGPoint(x: fullRect.midX, y: scrimRect.maxY), options: [])
+        }
+
+        // Clock & weather aligned cleanly at the bottom of the upper dome, right above the OEM Golden Line
         let timeFmt = DateFormatter()
         timeFmt.dateFormat = "HH:mm"
-        drawCenteredText(timeFmt.string(from: snapshot.timestamp), y: 56, circle: circle, font: MargTypography.uiPoppins(46, weight: .bold), color: primaryText)
-        drawCenteredText("\(Int(snapshot.weather.temperatureC.rounded()))°C • \(snapshot.weather.conditionLabel)", y: 118, circle: circle, font: MargTypography.uiPoppins(14, weight: .semibold), color: secondaryText)
-        drawCenteredText("SAARATHI READY", y: fullRect.maxY - 38, circle: circle, font: MargTypography.uiPoppins(11, weight: .semibold), color: secondaryText)
+        drawText(
+            timeFmt.string(from: snapshot.timestamp),
+            in: CGRect(x: 60, y: fullRect.maxY - 82, width: fullRect.width - 120, height: 50),
+            font: MargTypography.uiPoppins(46, weight: .bold),
+            color: primaryText,
+            alignment: .center
+        )
+        drawText(
+            "\(Int(snapshot.weather.temperatureC.rounded()))°C • \(snapshot.weather.conditionLabel) • SAARATHI READY",
+            in: CGRect(x: 40, y: fullRect.maxY - 26, width: fullRect.width - 80, height: 18),
+            font: MargTypography.uiPoppins(11.5, weight: .semibold),
+            color: secondaryText,
+            alignment: .center
+        )
     }
 
     // MARK: 2. Music Screen (Full-Width Upper Dome + Crisp Vector Controls + Live Volume)
@@ -573,34 +605,94 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         drawText("Up/Down: Volume  •  Left/Right: Song  •  Home: Menu", in: CGRect(x: 40, y: fullRect.maxY - 30, width: fullRect.width - 80, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
     }
 
-    // MARK: 3. Phone Screen (Caller Info + Joystick Up/Down Hints)
+    // MARK: 3. Phone Screen (Incoming / Recent / Missed Calls Tabs + Joystick Hints)
 
     private func drawPhoneScreen(in ctx: CGContext, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
-        drawCenteredText("PHONE", y: circle.minY + 20, circle: circle, font: MargTypography.uiPoppins(11, weight: .semibold), color: palette.accentBlue)
+        let fullW = CGFloat(width)
 
-        switch snapshot.callStatus {
-        case .idle:
-            drawCenteredText("No Active Call", y: circle.midY - 24, circle: circle, font: MargTypography.uiPoppins(20, weight: .bold), color: palette.primaryText)
-            drawCenteredText("Missed Calls: \(snapshot.missedCallsCount)", y: circle.midY + 10, circle: circle, font: MargTypography.uiPoppins(13, weight: .medium), color: palette.mutedText)
+        // Sub-Tab Pill Bar: Incoming | Recent | Missed (N)
+        let tabY: CGFloat = 24
+        let tabH: CGFloat = 22
+        let tabs: [(MargPhoneSubTab, String, CGRect)] = [
+            (.incoming, "Incoming", CGRect(x: 112, y: tabY, width: 92, height: tabH)),
+            (.recent, "Recent", CGRect(x: 212, y: tabY, width: 88, height: tabH)),
+            (.missed, "Missed (\(snapshot.missedCallsCount))", CGRect(x: 308, y: tabY, width: 106, height: tabH))
+        ]
+        for (tab, label, rect) in tabs {
+            let active = (snapshot.phoneSubTab == tab)
+            let bg: UIColor
+            let fg: UIColor
+            if tab == .missed {
+                bg = active ? UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 1) : UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 0.20)
+                fg = active ? .white : UIColor(red: 0.99, green: 0.65, blue: 0.65, alpha: 1)
+            } else {
+                bg = active ? UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1) : palette.cardFill
+                fg = active ? .black : palette.primaryText
+            }
+            fillRoundedRect(ctx, rect: rect, radius: 11, color: bg)
+            drawText(label, in: rect.offsetBy(dx: 0, dy: 4), font: MargTypography.uiPoppins(10.5, weight: .bold), color: fg, alignment: .center)
+        }
 
-        case .incoming(let name, let number, _), .active(let name, let number, _):
-            let isIncoming: Bool = {
-                if case .incoming = snapshot.callStatus { return true }
-                return false
-            }()
-            drawCenteredText(isIncoming ? "INCOMING CALL" : "ACTIVE CALL", y: circle.minY + 62, circle: circle, font: MargTypography.uiPoppins(12, weight: .bold), color: isIncoming ? UIColor(red: 0.09, green: 0.64, blue: 0.29, alpha: 1) : palette.accentBlue)
-            drawCenteredText(name, y: circle.minY + 90, circle: circle, font: MargTypography.uiPoppins(22, weight: .bold), color: palette.primaryText)
-            if !number.isEmpty {
-                drawCenteredText(number, y: circle.minY + 122, circle: circle, font: MargTypography.uiPoppins(13, weight: .medium), color: palette.secondaryText)
+        switch snapshot.phoneSubTab {
+        case .incoming:
+            switch snapshot.callStatus {
+            case .idle:
+                drawText("No Active Call", in: CGRect(x: 60, y: 116, width: fullW - 120, height: 28), font: MargTypography.uiPoppins(21, weight: .bold), color: palette.primaryText, alignment: .center)
+                drawText("Recent: \(snapshot.recentCalls.count)  •  Missed: \(snapshot.missedCallsCount)", in: CGRect(x: 60, y: 152, width: fullW - 120, height: 20), font: MargTypography.uiPoppins(12.5, weight: .medium), color: palette.mutedText, alignment: .center)
+
+            case .incoming(let name, let number, _), .active(let name, let number, _):
+                let isIncoming: Bool = {
+                    if case .incoming = snapshot.callStatus { return true }
+                    return false
+                }()
+                drawText(isIncoming ? "INCOMING CALL" : "ACTIVE CALL", in: CGRect(x: 60, y: 66, width: fullW - 120, height: 18), font: MargTypography.uiPoppins(12, weight: .bold), color: isIncoming ? UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1) : palette.accentBlue, alignment: .center)
+                drawText(name, in: CGRect(x: 60, y: 92, width: fullW - 120, height: 30), font: MargTypography.uiPoppins(22, weight: .bold), color: palette.primaryText, alignment: .center)
+                if !number.isEmpty {
+                    drawText(number, in: CGRect(x: 60, y: 124, width: fullW - 120, height: 20), font: MargTypography.uiPoppins(13, weight: .medium), color: palette.secondaryText, alignment: .center)
+                }
+
+                let ansRect = CGRect(x: fullW / 2 - 114, y: 168, width: 106, height: 34)
+                let rejRect = CGRect(x: fullW / 2 + 8, y: 168, width: 106, height: 34)
+                fillRoundedRect(ctx, rect: ansRect, radius: 17, color: UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1))
+                fillRoundedRect(ctx, rect: rejRect, radius: 17, color: UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 1))
+                drawText("▲ UP Answer", in: ansRect.offsetBy(dx: 0, dy: 8), font: MargTypography.uiPoppins(11, weight: .bold), color: .black, alignment: .center)
+                drawText("▼ DN Reject", in: rejRect.offsetBy(dx: 0, dy: 8), font: MargTypography.uiPoppins(11, weight: .bold), color: .white, alignment: .center)
             }
 
-            let ansRect = CGRect(x: circle.minX + 36, y: circle.minY + 168, width: 102, height: 34)
-            let rejRect = CGRect(x: circle.midX + 6, y: circle.minY + 168, width: 102, height: 34)
-            fillRoundedRect(ctx, rect: ansRect, radius: 17, color: UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1))
-            fillRoundedRect(ctx, rect: rejRect, radius: 17, color: UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 1))
-            drawText("▲ UP Answer", in: ansRect.offsetBy(dx: 0, dy: 8), font: MargTypography.uiPoppins(11, weight: .bold), color: .black, alignment: .center)
-            drawText("▼ DN Reject", in: rejRect.offsetBy(dx: 0, dy: 8), font: MargTypography.uiPoppins(11, weight: .bold), color: .white, alignment: .center)
+        case .recent, .missed:
+            let items = (snapshot.phoneSubTab == .missed) ? snapshot.missedCalls : snapshot.recentCalls
+            if items.isEmpty {
+                let emptyMsg = (snapshot.phoneSubTab == .missed) ? "No Missed Calls" : "No Recent Calls Yet"
+                drawText(emptyMsg, in: CGRect(x: 60, y: 126, width: fullW - 120, height: 26), font: MargTypography.uiPoppins(17, weight: .bold), color: palette.primaryText, alignment: .center)
+                drawText("Calls received during rides appear here", in: CGRect(x: 60, y: 158, width: fullW - 120, height: 18), font: MargTypography.uiPoppins(11.5, weight: .medium), color: palette.mutedText, alignment: .center)
+            } else {
+                let visible = Array(items.prefix(4))
+                let selectedIdx = min(max(0, snapshot.phoneListCursor), visible.count - 1)
+                let startY: CGFloat = 62
+                let rowH: CGFloat = 40
+                let rowGap: CGFloat = 6
+                for (i, item) in visible.enumerated() {
+                    let rowRect = CGRect(x: 92, y: startY + CGFloat(i) * (rowH + rowGap), width: fullW - 184, height: rowH)
+                    let isSelected = (i == selectedIdx)
+                    let fillCol: UIColor = isSelected
+                        ? (item.isMissed ? UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 0.28) : palette.accentBlue.withAlphaComponent(0.28))
+                        : palette.cardFill
+                    fillRoundedRect(ctx, rect: rowRect, radius: 12, color: fillCol)
+                    if isSelected {
+                        ctx.setStrokeColor((item.isMissed ? UIColor.systemRed : palette.accentBlue).cgColor)
+                        ctx.setLineWidth(1.5)
+                        ctx.addPath(UIBezierPath(roundedRect: rowRect, cornerRadius: 12).cgPath)
+                        ctx.strokePath()
+                    }
+                    let prefix = item.isMissed ? "✕ " : (item.isOutgoing ? "↗ " : "↙ ")
+                    let nameColor: UIColor = item.isMissed ? UIColor(red: 0.99, green: 0.65, blue: 0.65, alpha: 1) : palette.primaryText
+                    drawText(prefix + item.callerName, in: CGRect(x: rowRect.minX + 12, y: rowRect.minY + 11, width: rowRect.width - 94, height: 18), font: MargTypography.uiPoppins(12.5, weight: .bold), color: nameColor, alignment: .left)
+                    drawText(item.relativeTimeLabel, in: CGRect(x: rowRect.maxX - 78, y: rowRect.minY + 12, width: 66, height: 16), font: MargTypography.uiPoppins(10.5, weight: .semibold), color: palette.mutedText, alignment: .right)
+                }
+            }
         }
+
+        drawText("◀/▶ Tabs  •  ▲/▼ Scroll  •  ● Call Back  •  ⌂ Menu", in: CGRect(x: 40, y: CGFloat(height) - 26, width: fullW - 80, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
     }
 
     // MARK: 4. Weather Screen (iOS Weather Live Atmospheric Effects)

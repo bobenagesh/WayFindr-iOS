@@ -26,7 +26,7 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
     @Published public private(set) var isOffRoute: Bool = false
     @Published public private(set) var navigationSnapshot = TFTNavigationSnapshot()
 
-    public let mapProvider: any MargMapProviderProtocol
+    public var mapProvider: any MargMapProviderProtocol
 
     public var onSnapshotUpdated: ((TFTNavigationSnapshot) -> Void)?
     public var onRouteChanged: ((MargRoutePlan?) -> Void)?

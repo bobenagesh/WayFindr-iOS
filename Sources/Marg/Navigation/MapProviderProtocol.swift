@@ -9,6 +9,7 @@
 
 import CoreLocation
 import Foundation
+import MapKit
 
 public struct MargRouteStep: Identifiable, Equatable, Sendable {
     public let id: UUID
@@ -258,5 +259,114 @@ public struct OSRMAndOpenFreeMapProvider: MargMapProviderProtocol {
             case lat
             case lon
         }
+    }
+}
+
+// MARK: - Native Apple Maps Provider (MKDirections + MKLocalSearch — Zero API Key)
+
+public struct AppleMapsProvider: MargMapProviderProtocol {
+    public let providerName: String = "Apple Maps"
+    public let openFreeMapStyleURL: URL = URL(string: "https://tiles.openfreemap.org/styles/liberty")!
+
+    public init() {}
+
+    public func calculateRoute(from origin: MargCoordinate, to destination: MargSavedDestination) async throws -> MargRoutePlan {
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: origin.latitude, longitude: origin.longitude)))
+        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: destination.coordinate.latitude, longitude: destination.coordinate.longitude)))
+        request.transportType = .automobile
+
+        do {
+            let directions = MKDirections(request: request)
+            let response = try await directions.calculate()
+            guard let route = response.routes.first else {
+                return try await OSRMAndOpenFreeMapProvider().calculateRoute(from: origin, to: destination)
+            }
+
+            let count = route.polyline.pointCount
+            var coords = [CLLocationCoordinate2D](repeating: CLLocationCoordinate2D(), count: count)
+            route.polyline.getCoordinates(&coords, range: NSRange(location: 0, length: count))
+            let poly = coords.map { MargCoordinate(latitude: $0.latitude, longitude: $0.longitude) }
+
+            let steps: [MargRouteStep] = route.steps.compactMap { step in
+                let text = step.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                let stepCoord: MargCoordinate
+                if step.polyline.pointCount > 0 {
+                    var c = CLLocationCoordinate2D()
+                    step.polyline.getCoordinates(&c, range: NSRange(location: 0, length: 1))
+                    stepCoord = MargCoordinate(latitude: c.latitude, longitude: c.longitude)
+                } else {
+                    stepCoord = destination.coordinate
+                }
+                return MargRouteStep(
+                    instruction: text,
+                    direction: Self.inferDirection(from: text),
+                    distanceMeters: max(10, step.distance),
+                    durationSeconds: max(5, step.distance / 13.8),
+                    coordinate: stepCoord
+                )
+            }
+
+            guard !steps.isEmpty else {
+                return try await OSRMAndOpenFreeMapProvider().calculateRoute(from: origin, to: destination)
+            }
+
+            return MargRoutePlan(
+                destinationName: destination.name,
+                destinationCoordinate: destination.coordinate,
+                totalDistanceMeters: route.distance,
+                totalDurationSeconds: route.expectedTravelTime,
+                polyline: poly.isEmpty ? [origin, destination.coordinate] : poly,
+                steps: steps
+            )
+        } catch {
+            return try await OSRMAndOpenFreeMapProvider().calculateRoute(from: origin, to: destination)
+        }
+    }
+
+    public func searchPlaces(query: String, near coordinate: MargCoordinate?) async -> [MargSearchResult] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return [] }
+
+        let req = MKLocalSearch.Request()
+        req.naturalLanguageQuery = trimmed
+        if let coordinate {
+            req.region = MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: coordinate.latitude, longitude: coordinate.longitude),
+                span: MKCoordinateSpan(latitudeDelta: 0.5, longitudeDelta: 0.5)
+            )
+        }
+
+        do {
+            let response = try await MKLocalSearch(request: req).start()
+            return response.mapItems.prefix(8).map { item in
+                let coord = item.placemark.coordinate
+                let sub = [item.placemark.subLocality, item.placemark.locality, item.placemark.administrativeArea]
+                    .compactMap { $0 }
+                    .joined(separator: ", ")
+                return MargSearchResult(
+                    title: item.name ?? trimmed,
+                    subtitle: sub.isEmpty ? "Apple Maps" : sub,
+                    coordinate: MargCoordinate(latitude: coord.latitude, longitude: coord.longitude)
+                )
+            }
+        } catch {
+            return await OSRMAndOpenFreeMapProvider().searchPlaces(query: query, near: coordinate)
+        }
+    }
+
+    private static func inferDirection(from text: String) -> TFTManeuverDirection {
+        let lower = text.lowercased()
+        if lower.contains("u-turn") { return .uTurn }
+        if lower.contains("roundabout") || lower.contains("rotary") { return .roundabout }
+        if lower.contains("sharp left") { return .sharpLeft }
+        if lower.contains("slight left") || lower.contains("keep left") { return .slightLeft }
+        if lower.contains("left") { return .left }
+        if lower.contains("sharp right") { return .sharpRight }
+        if lower.contains("slight right") || lower.contains("keep right") { return .slightRight }
+        if lower.contains("right") { return .right }
+        if lower.contains("arrive") || lower.contains("destination") { return .arrive }
+        return .straight
     }
 }
