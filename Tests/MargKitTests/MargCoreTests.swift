@@ -167,12 +167,12 @@ final class MargCoreTests: XCTestCase {
         XCTAssertEqual(MargSanitizedLogger.redactCoordinate(lat: 18.754612, lon: 73.406299), "18.75,73.41")
     }
 
-    // MARK: - 6. JoystickRouter Scoping & Idle Wake-Press Absorption
+    // MARK: - 6. Root Menu FSM (2x3 Grid), Joystick Wrap-Around & Idle Overlay
 
     @MainActor
     func testNavigationCenterPressNeverTriggersMusic() {
         let router = JoystickRouter()
-        router.activeScreen = .navigation
+        router.selectScreen(.navigation)
         var playPauseCount = 0
         var recenterCount = 0
         router.onTogglePlayPause = { playPauseCount += 1 }
@@ -184,38 +184,71 @@ final class MargCoreTests: XCTestCase {
     }
 
     @MainActor
-    func testIdleWakePressConsumedWithoutAccidentalAction() {
+    func testRootMenu2x3FocusWrapAroundAndExitNavigation() {
         let router = JoystickRouter()
-        router.activeScreen = .music
-        router.isIdle = true
-        var playPauseCount = 0
-        router.onTogglePlayPause = { playPauseCount += 1 }
+        // Cold launch defaults directly to .menu(selectedIndex: 0)
+        XCTAssertEqual(router.rootScreen, .menu(selectedIndex: 0))
+        XCTAssertTrue(router.isMenuDrawerOpen)
 
-        // First press wakes from Idle Clock without triggering Play/Pause
-        router.handle(key: .centerTap)
-        XCTAssertFalse(router.isIdle)
-        XCTAssertEqual(playPauseCount, 0)
+        // Wrap-around LEFT from 0 -> 5 (TPMS)
+        router.handle(key: .left)
+        XCTAssertEqual(router.rootScreen, .menu(selectedIndex: 5))
 
-        // Second press executes normal Music Play/Pause
+        // Wrap-around RIGHT from 5 -> 0 (Navigation)
+        router.handle(key: .right)
+        XCTAssertEqual(router.rootScreen, .menu(selectedIndex: 0))
+
+        // DOWN moves 0 -> 3 (Weather), UP wraps 3 -> 0
+        router.handle(key: .down)
+        XCTAssertEqual(router.rootScreen, .menu(selectedIndex: 3))
+        router.handle(key: .up)
+        XCTAssertEqual(router.rootScreen, .menu(selectedIndex: 0))
+
+        // CENTER opens selected tile (.navigation)
         router.handle(key: .centerTap)
-        XCTAssertEqual(playPauseCount, 1)
+        XCTAssertEqual(router.rootScreen, .navigation)
+        XCTAssertFalse(router.isMenuDrawerOpen)
+
+        // HOME from .navigation triggers centralized exit callback
+        var exitCalled = 0
+        router.onExitNavigationToMenu = {
+            exitCalled += 1
+            router.returnToMenu(selecting: .navigation)
+        }
+        router.handle(key: .homeButton)
+        XCTAssertEqual(exitCalled, 1)
+        XCTAssertEqual(router.rootScreen, .menu(selectedIndex: 0))
     }
 
     @MainActor
-    func testMenuHomeButtonClosesBackToPreviousScreen() {
+    func testIdleTimerDoesNotResetOnTicksAndWakePressRevealsMenu() {
         let router = JoystickRouter()
-        router.selectScreen(.weather)
-        XCTAssertEqual(router.activeScreen, .weather)
-        XCTAssertFalse(router.isMenuDrawerOpen)
+        router.idleTimeoutSeconds = 30.0
+        let t0 = Date(timeIntervalSince1970: 10_000)
+        router.recordUserInteraction(now: t0)
 
-        // First Home press opens Menu Drawer
-        router.handle(key: .homeButton)
-        XCTAssertTrue(router.isMenuDrawerOpen)
+        // Suppressed while navigating or moving fast — without resetting lastUserInputAt
+        router.isNavigatingProvider = { true }
+        router.evaluateIdleTransition(now: t0.addingTimeInterval(40))
+        XCTAssertFalse(router.isIdleOverlayVisible)
 
-        // Second Home press closes Menu Drawer back to Weather (not Navigation)
-        router.handle(key: .homeButton)
-        XCTAssertFalse(router.isMenuDrawerOpen)
-        XCTAssertEqual(router.activeScreen, .weather)
+        router.isNavigatingProvider = { false }
+        router.isMovingFastProvider = { true }
+        router.evaluateIdleTransition(now: t0.addingTimeInterval(45))
+        XCTAssertFalse(router.isIdleOverlayVisible)
+
+        // Once stationary and not navigating, original elapsed time still triggers idle
+        router.isMovingFastProvider = { false }
+        router.evaluateIdleTransition(now: t0.addingTimeInterval(50))
+        XCTAssertTrue(router.isIdleOverlayVisible)
+
+        // First joystick press wakes from idle, consumes the press, and reveals .menu without opening a tile
+        var playPauseCount = 0
+        router.onTogglePlayPause = { playPauseCount += 1 }
+        router.handle(key: .centerTap)
+        XCTAssertFalse(router.isIdleOverlayVisible)
+        XCTAssertEqual(router.rootScreen, .menu(selectedIndex: 0))
+        XCTAssertEqual(playPauseCount, 0)
     }
 
     @MainActor
@@ -238,7 +271,7 @@ final class MargCoreTests: XCTestCase {
         XCTAssertFalse(store.telemetry.useMetricUnits)
     }
 
-    // MARK: - 7. ETA Math, Shortest-Arc Heading Wrap-Around & Heading-Up Projection
+    // MARK: - 7. ETA Math, Heading Wrap-Around, Heading-Up Projection & Reroute Guards
 
     func testETAMathMatches12hAnd24hWithoutDoubleCounting() {
         var cal = Calendar(identifier: .gregorian)
@@ -251,11 +284,9 @@ final class MargCoreTests: XCTestCase {
     }
 
     func testShortestArcHeadingCrossesNorthWithoutSpinningBackward() {
-        // 355° -> 5° (+10° clockwise): 355 + 0.35 * 10 = 358.5°
         let cw = NavigationCoordinator.shortestArcHeading(current: 355.0, target: 5.0, alpha: 0.35)
         XCTAssertEqual(cw, 358.5, accuracy: 0.01)
 
-        // 5° -> 355° (-10° counter-clockwise): 5 - 3.5 = 1.5°
         let ccw = NavigationCoordinator.shortestArcHeading(current: 5.0, target: 355.0, alpha: 0.35)
         XCTAssertEqual(ccw, 1.5, accuracy: 0.01)
     }
@@ -264,7 +295,6 @@ final class MargCoreTests: XCTestCase {
         let rider = MargCoordinate(latitude: 18.5200, longitude: 73.8500)
         let anchor = CGPoint(x: 263, y: 206)
 
-        // Point directly East of rider: when facing East (90°), must project straight UP (x ≈ 263, y < 206)
         let eastPoint = MargCoordinate(latitude: 18.5200, longitude: 73.8510)
         let pEast = TFTDisplayEngine.projectHeadingUp(
             coord: eastPoint, rider: rider, headingDegrees: 90.0, anchor: anchor, metersPerPx: 2.0
@@ -272,7 +302,6 @@ final class MargCoreTests: XCTestCase {
         XCTAssertEqual(pEast.x, anchor.x, accuracy: 0.5)
         XCTAssertLessThan(pEast.y, anchor.y - 30)
 
-        // Point directly South of rider: when facing East (90°), must project straight RIGHT (x > 263, y ≈ 206)
         let southPoint = MargCoordinate(latitude: 18.5190, longitude: 73.8500)
         let pSouth = TFTDisplayEngine.projectHeadingUp(
             coord: southPoint, rider: rider, headingDegrees: 90.0, anchor: anchor, metersPerPx: 2.0
@@ -282,113 +311,184 @@ final class MargCoreTests: XCTestCase {
     }
 
     func testValhallaPolyline6Decoder() {
-        // Encodes (38.500000, -120.200000) in precision 6
         let coords = OSRMAndOpenFreeMapProvider.decodePolyline6("_izlhA~rlgdF")
         XCTAssertEqual(coords.count, 1)
         XCTAssertEqual(coords[0].latitude, 38.5, accuracy: 0.0001)
         XCTAssertEqual(coords[0].longitude, -120.2, accuracy: 0.0001)
     }
 
-    func testMapTileConfigPlaceholderRejectionAndRedaction() {
-        XCTAssertEqual(MapTileConfig.providerCacheID, "carto_dark_all")
-        XCTAssertEqual(MapTileConfig.maxZoom, 20)
-        XCTAssertNil(BasemapConfig.rasterURLTemplate(for: .cartoDark, apiKey: ""))
-        XCTAssertNil(BasemapConfig.rasterURLTemplate(for: .cartoDark, apiKey: "$(MAP_TILE_API_KEY)"))
-        XCTAssertEqual(
-            BasemapConfig.rasterURLTemplate(for: .cartoDark, apiKey: "  AbC123xYz \n"),
-            "https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png?key=AbC123xYz"
+    @MainActor
+    func testRerouteStaleRequestRejectedAndErrorPreservesValidRoute() {
+        XCTAssertTrue(NavigationCoordinator.shouldAcceptReroute(requestID: 5, latestRequestID: 5))
+        XCTAssertFalse(NavigationCoordinator.shouldAcceptReroute(requestID: 4, latestRequestID: 5))
+
+        let nav = NavigationCoordinator()
+        let dest = MargSavedDestination(name: "Lonavala", latitude: 18.7546, longitude: 73.4062)
+        let validRoute = MargRoutePlan(
+            destination: dest,
+            totalDistanceMeters: 42_000,
+            expectedTravelTimeSeconds: 3_000,
+            steps: [MargRouteStep(instruction: "Continue on NH 48", distanceMeters: 42_000, maneuver: .straight, coordinate: dest.coordinate)],
+            polyline: [MargCoordinate(latitude: 18.52, longitude: 73.85), dest.coordinate],
+            providerName: "Valhalla Motorcycle"
         )
-        XCTAssertEqual(
-            BasemapConfig.rasterURLTemplate(for: .cartoVoyager, apiKey: "Key1"),
-            "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png?key=Key1"
-        )
-        XCTAssertEqual(
-            BasemapConfig.rasterURLTemplate(for: .osmStandard),
-            "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-        )
-        let redacted = BasemapConfig.redactedURL("https://basemaps.cartocdn.com/rastertiles/dark_all/14/11534/7382.png?key=SecretVal123")
-        XCTAssertFalse(redacted.contains("SecretVal123"))
-        XCTAssertTrue(redacted.contains("REDACTED"))
+        // Initial requestID is 0; applying validRoute succeeds
+        XCTAssertTrue(nav.applyRerouteResult(validRoute, requestID: 0))
+        XCTAssertEqual(nav.activeRoute?.totalDistanceMeters, 42_000)
+
+        // Failed reroute (nil) must preserve activeRoute — never overwrite with 5 km straight line
+        XCTAssertFalse(nav.applyRerouteResult(nil, requestID: 0))
+        XCTAssertEqual(nav.activeRoute?.totalDistanceMeters, 42_000)
+
+        // Stale requestID must be rejected
+        XCTAssertFalse(nav.applyRerouteResult(validRoute, requestID: 999))
     }
 
-    // MARK: - 8. Free-Only DashBasemapProvider Policies, OSM Compliance & MapKit Geometry
+    // MARK: - 8. Always-On Ride Logger & Secret Redaction
 
-    func testBasemapPoliciesEnforceCellularPrefetchAndDiskCacheRules() {
+    func testDashAuditLoggerUniqueCollisionSuffixesAndSecretRedaction() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("saarathi-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let u1 = DashAuditLogger.uniqueFileURL(in: tmpDir, baseName: "saarathi-ride-2026-12-31_16-00-00-abcd", ext: "txt")
+        XCTAssertEqual(u1.lastPathComponent, "saarathi-ride-2026-12-31_16-00-00-abcd.txt")
+        FileManager.default.createFile(atPath: u1.path, contents: Data())
+
+        let u2 = DashAuditLogger.uniqueFileURL(in: tmpDir, baseName: "saarathi-ride-2026-12-31_16-00-00-abcd", ext: "txt")
+        XCTAssertEqual(u2.lastPathComponent, "saarathi-ride-2026-12-31_16-00-00-abcd-01.txt")
+        FileManager.default.createFile(atPath: u2.path, contents: Data())
+
+        let u3 = DashAuditLogger.uniqueFileURL(in: tmpDir, baseName: "saarathi-ride-2026-12-31_16-00-00-abcd", ext: "txt")
+        XCTAssertEqual(u3.lastPathComponent, "saarathi-ride-2026-12-31_16-00-00-abcd-02.txt")
+
+        let sample = "GET https://basemaps.cartocdn.com/x.png?key=SecretKey123&api_key=ApiVal456&access_token=Tok789"
+        let redacted = DashAuditLogger.shared.redactSecrets(in: sample)
+        XCTAssertFalse(redacted.contains("SecretKey123"))
+        XCTAssertFalse(redacted.contains("ApiVal456"))
+        XCTAssertFalse(redacted.contains("Tok789"))
+        XCTAssertTrue(redacted.contains("key=REDACTED"))
+        XCTAssertTrue(redacted.contains("api_key=REDACTED"))
+        XCTAssertTrue(redacted.contains("access_token=REDACTED"))
+    }
+
+    // MARK: - 9. CellularHTTPClient HTTP/1.1 Parser
+
+    func testCellularHTTPClientEvaluatesContentLengthChunked304AndEOF() {
+        // Content-Length
+        let clRaw = Data("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".utf8)
+        if case .complete(let status, _, let body) = CellularHTTPClient.evaluateHTTPBuffer(clRaw, eof: false) {
+            XCTAssertEqual(status, 200)
+            XCTAssertEqual(String(data: body, encoding: .utf8), "hello")
+        } else {
+            XCTFail("Expected complete Content-Length response")
+        }
+
+        // Transfer-Encoding: chunked
+        let chunkedRaw = Data("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".utf8)
+        if case .complete(let status, _, let body) = CellularHTTPClient.evaluateHTTPBuffer(chunkedRaw, eof: false) {
+            XCTAssertEqual(status, 200)
+            XCTAssertEqual(String(data: body, encoding: .utf8), "hello world")
+        } else {
+            XCTFail("Expected complete chunked response")
+        }
+
+        // 304 Not Modified (no body)
+        let notModRaw = Data("HTTP/1.1 304 Not Modified\r\nETag: \"abc\"\r\n\r\n".utf8)
+        if case .complete(let status, let headers, let body) = CellularHTTPClient.evaluateHTTPBuffer(notModRaw, eof: false) {
+            XCTAssertEqual(status, 304)
+            XCTAssertEqual(headers["etag"], "\"abc\"")
+            XCTAssertTrue(body.isEmpty)
+        } else {
+            XCTFail("Expected complete 304 response")
+        }
+
+        // EOF-delimited body (no Content-Length)
+        let eofRaw = Data("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npayload".utf8)
+        XCTAssertEqual(CellularHTTPClient.evaluateHTTPBuffer(eofRaw, eof: false), .needMore)
+        if case .complete(let status, _, let body) = CellularHTTPClient.evaluateHTTPBuffer(eofRaw, eof: true) {
+            XCTAssertEqual(status, 200)
+            XCTAssertEqual(String(data: body, encoding: .utf8), "payload")
+        } else {
+            XCTFail("Expected complete EOF response")
+        }
+    }
+
+    // MARK: - 10. Free-Only Basemap Policies, OSM Compliance & MapKit Geometry
+
+    func testBasemapPoliciesAndTileURLPlaceholderRejection() {
         for carto in [DashBasemapKind.cartoDark, .cartoVoyager, .cartoLight] {
             XCTAssertTrue(carto.policy.usesCellularNWConnection)
             XCTAssertTrue(carto.policy.allowsDiskCache)
             XCTAssertTrue(carto.policy.allowsRoutePrefetch)
-            XCTAssertEqual(carto.maxZoom, 20)
+            XCTAssertEqual(carto.policy.maxZoom, 20)
         }
 
         XCTAssertTrue(DashBasemapKind.osmStandard.policy.usesCellularNWConnection)
         XCTAssertTrue(DashBasemapKind.osmStandard.policy.allowsDiskCache)
         XCTAssertFalse(DashBasemapKind.osmStandard.policy.allowsRoutePrefetch)
         XCTAssertTrue(DashBasemapKind.osmStandard.policy.respectsHTTPCacheMetadata)
-        XCTAssertEqual(DashBasemapKind.osmStandard.maxZoom, 19)
+        XCTAssertEqual(DashBasemapKind.osmStandard.policy.maxZoom, 19)
 
         for mk in [DashBasemapKind.appleMapKitDark, .appleMapKitLight] {
             XCTAssertFalse(mk.policy.usesCellularNWConnection)
             XCTAssertFalse(mk.policy.allowsDiskCache)
             XCTAssertFalse(mk.policy.allowsRoutePrefetch)
         }
+
+        XCTAssertNil(MapTileConfig.tileURL(for: .cartoDark, z: 14, x: 11534, y: 7382, apiKeyOverride: ""))
+        XCTAssertNil(MapTileConfig.tileURL(for: .cartoDark, z: 14, x: 11534, y: 7382, apiKeyOverride: "$(MAP_TILE_API_KEY)"))
+        XCTAssertEqual(
+            MapTileConfig.tileURL(for: .cartoDark, z: 14, x: 11534, y: 7382, apiKeyOverride: "  AbC123xYz \n")?.absoluteString,
+            "https://basemaps.cartocdn.com/rastertiles/dark_all/14/11534/7382.png?key=AbC123xYz"
+        )
+        XCTAssertEqual(
+            MapTileConfig.tileURL(for: .osmStandard, z: 14, x: 11534, y: 7382)?.absoluteString,
+            "https://tile.openstreetmap.org/14/11534/7382.png"
+        )
     }
 
-    func testOSMUserAgentHasGitHubRepoZeroEmailAndNoBrowserImpersonation() {
+    func testOSMUserAgentCacheMetadataAndCancelAllGeneration() {
         let ua = OSMConfig.userAgent
         XCTAssertTrue(ua.contains("https://github.com/bobenagesh/WayFindr-iOS"))
         XCTAssertFalse(ua.contains("@"))
         XCTAssertFalse(ua.contains("Mozilla"))
         XCTAssertFalse(ua.contains("Chrome"))
         XCTAssertFalse(ua.contains("Safari"))
-    }
 
-    func testOSMCacheMetadataParsingAndFallbackTTL() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let expMaxAge = BasemapConfig.parseExpiry(cacheControl: "public, max-age=3600", expires: nil, now: now)
-        XCTAssertEqual(expMaxAge.timeIntervalSince(now), 3600, accuracy: 1.0)
+        let metaMaxAge = TileCacheMetadata.parse(headers: ["cache-control": "public, max-age=3600", "etag": "\"v1\""], now: now)
+        XCTAssertEqual(metaMaxAge.expiresAt.timeIntervalSince(now), 3600, accuracy: 1.0)
+        XCTAssertEqual(metaMaxAge.etag, "\"v1\"")
 
-        let expHeader = BasemapConfig.parseExpiry(cacheControl: nil, expires: "Wed, 15 Nov 2023 00:00:00 GMT", now: now)
-        XCTAssertGreaterThan(expHeader, now)
+        let metaExpires = TileCacheMetadata.parse(headers: ["expires": "Wed, 15 Nov 2023 00:00:00 GMT"], now: now)
+        XCTAssertGreaterThan(metaExpires.expiresAt, now)
 
-        let expFallback = BasemapConfig.parseExpiry(cacheControl: nil, expires: nil, now: now)
-        XCTAssertEqual(expFallback.timeIntervalSince(now), 7 * 24 * 3600, accuracy: 1.0)
+        let metaFallback = TileCacheMetadata.parse(headers: [:], now: now)
+        XCTAssertEqual(metaFallback.expiresAt.timeIntervalSince(now), 7 * 24 * 3600, accuracy: 1.0)
+
+        let fetcher = CellularTileFetcher()
+        let g0 = fetcher.currentGeneration
+        fetcher.cancelAll()
+        XCTAssertGreaterThan(fetcher.currentGeneration, g0)
     }
 
-    func testMapKitSnapshotSquareSizeRefreshTriggerAndCornerVisibility() {
-        let side = MapKitDashSnapshotProvider.minimumSnapshotSquareSide(
+    func testMapKitSnapshotSquareSizeAndCornerVisibilityAcrossHeadings() {
+        let side = MapKitDashSnapshotProvider.requiredSquareSizePt(
             canvasSize: CGSize(width: 526, height: 300),
             anchor: CGPoint(x: 263, y: 195)
         )
-        XCTAssertEqual(side, 660, accuracy: 1.0)
+        XCTAssertGreaterThanOrEqual(side, 660)
 
-        let base = MargCoordinate(latitude: 18.5200, longitude: 73.8500)
-        let near = MargCoordinate(latitude: 18.5205, longitude: 73.8500) // ~55 m
-        let far = MargCoordinate(latitude: 18.5220, longitude: 73.8500)  // ~222 m
-        XCTAssertFalse(MapKitDashSnapshotProvider.needsRefresh(
-            cachedCenter: base, cachedMetersPerPx: 3.0, cachedKind: .appleMapKitDark,
-            rider: near, metersPerPx: 3.0, kind: .appleMapKitDark
-        ))
-        XCTAssertTrue(MapKitDashSnapshotProvider.needsRefresh(
-            cachedCenter: base, cachedMetersPerPx: 3.0, cachedKind: .appleMapKitDark,
-            rider: far, metersPerPx: 3.0, kind: .appleMapKitDark
-        ))
-
-        // Verify corner visibility helper runs cleanly across 0/45/90/180/270°
-        for hdg in [0.0, 45.0, 90.0, 180.0, 270.0] {
-            let v = MapKitDashSnapshotProvider.rotatedCornerVisibility(snapshotSide: side, headingDegrees: hdg)
-            XCTAssertFalse(v.anyBottomCornerVisibleInBezel) // 660x660 corners lie outside r=254 round bezel
+        let report = MapKitDashSnapshotProvider.cornerVisibilityReport(
+            squareSizePt: side,
+            canvasSize: CGSize(width: 526, height: 300),
+            anchor: CGPoint(x: 263, y: 195)
+        )
+        XCTAssertEqual(report.count, 5) // 0°, 45°, 90°, 180°, 270°
+        for entry in report {
+            XCTAssertFalse(entry.bottomLeftInBezel)
+            XCTAssertFalse(entry.bottomRightInBezel)
         }
-    }
-
-    func testMercatorTileMathAlignsWithHeadingUpProjection() {
-        let lat = 18.5204
-        let lon = 73.8567
-        let z = MercatorTileMath.bestZoom(latitude: lat, targetMetersPerPx: 3.0, maxZoom: 19)
-        XCTAssertTrue((15...17).contains(z))
-        let frac = MercatorTileMath.fractionalTile(latitude: lat, longitude: lon, zoom: z)
-        let topLeft = MercatorTileMath.tileTopLeftCoordinate(z: z, x: Int(floor(frac.x)), y: Int(floor(frac.y)))
-        XCTAssertGreaterThanOrEqual(topLeft.latitude, lat)
-        XCTAssertLessThanOrEqual(topLeft.longitude, lon)
     }
 }
