@@ -49,7 +49,7 @@ public final class MargWeatherProvider: ObservableObject {
                     url: url,
                     method: "GET",
                     headers: ["User-Agent": OSMConfig.userAgent],
-                    timeoutSeconds: 6.0
+                    timeout: 6.0
                 )
                 guard response.statusCode == 200 else {
                     DashAuditLogger.shared.log("WX", "open_meteo status=\(response.statusCode)")
@@ -207,7 +207,7 @@ public final class OSMTelemetryEnricher: ObservableObject {
                         "User-Agent": OSMConfig.userAgent
                     ],
                     body: formBody,
-                    timeoutSeconds: 8.0
+                    timeout: 8.0
                 )
                 guard response.statusCode == 200 else {
                     DashAuditLogger.shared.log("GEO", "overpass status=\(response.statusCode)")
