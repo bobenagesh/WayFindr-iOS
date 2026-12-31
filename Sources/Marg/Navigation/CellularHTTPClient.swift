@@ -72,59 +72,91 @@ public final class CellularHTTPClient: @unchecked Sendable {
 
         let conn = NWConnection(host: NWEndpoint.Host(host), port: port, using: params)
 
+        final class TransferState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var finished = false
+            private var received = Data()
+            private let continuation: CheckedContinuation<CellularHTTPResponse, Error>
+            private let conn: NWConnection
+            private var timer: DispatchSourceTimer?
+
+            init(conn: NWConnection, continuation: CheckedContinuation<CellularHTTPResponse, Error>) {
+                self.conn = conn
+                self.continuation = continuation
+            }
+
+            func setTimer(_ t: DispatchSourceTimer) {
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    t.cancel()
+                    return
+                }
+                timer = t
+                lock.unlock()
+            }
+
+            func append(_ data: Data) {
+                lock.lock()
+                received.append(data)
+                lock.unlock()
+            }
+
+            func snapshotData() -> Data {
+                lock.lock()
+                let snap = received
+                lock.unlock()
+                return snap
+            }
+
+            func finish(_ result: Result<CellularHTTPResponse, Error>) {
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    return
+                }
+                finished = true
+                let t = timer
+                timer = nil
+                lock.unlock()
+                t?.cancel()
+                conn.cancel()
+                continuation.resume(with: result)
+            }
+        }
+
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CellularHTTPResponse, Error>) in
-                let stateLock = NSLock()
-                var finished = false
-                var received = Data()
-
-                func finish(_ result: Result<CellularHTTPResponse, Error>) {
-                    stateLock.lock()
-                    if finished {
-                        stateLock.unlock()
-                        return
-                    }
-                    finished = true
-                    stateLock.unlock()
-                    conn.cancel()
-                    continuation.resume(with: result)
-                }
+                let state = TransferState(conn: conn, continuation: continuation)
 
                 let timer = DispatchSource.makeTimerSource(queue: queue)
                 timer.schedule(deadline: .now() + timeoutSeconds)
                 timer.setEventHandler {
-                    finish(.failure(CellularHTTPError.timeout))
+                    state.finish(.failure(CellularHTTPError.timeout))
                 }
+                state.setTimer(timer)
                 timer.resume()
 
-                func readMore() {
+                @Sendable func readMore() {
                     conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
                         if let data, !data.isEmpty {
-                            stateLock.lock()
-                            received.append(data)
-                            stateLock.unlock()
+                            state.append(data)
                         }
                         if let error {
-                            timer.cancel()
-                            stateLock.lock()
-                            let snap = received
-                            stateLock.unlock()
+                            let snap = state.snapshotData()
                             if !snap.isEmpty, let parsed = Self.parseHTTPResponse(snap) {
-                                finish(.success(parsed))
+                                state.finish(.success(parsed))
                             } else {
-                                finish(.failure(CellularHTTPError.connectionFailed(error.localizedDescription)))
+                                state.finish(.failure(CellularHTTPError.connectionFailed(error.localizedDescription)))
                             }
                             return
                         }
                         if isComplete {
-                            timer.cancel()
-                            stateLock.lock()
-                            let snap = received
-                            stateLock.unlock()
+                            let snap = state.snapshotData()
                             if let parsed = Self.parseHTTPResponse(snap) {
-                                finish(.success(parsed))
+                                state.finish(.success(parsed))
                             } else {
-                                finish(.failure(CellularHTTPError.malformedResponse))
+                                state.finish(.failure(CellularHTTPError.malformedResponse))
                             }
                             return
                         }
@@ -132,23 +164,20 @@ public final class CellularHTTPClient: @unchecked Sendable {
                     }
                 }
 
-                conn.stateUpdateHandler = { state in
-                    switch state {
+                conn.stateUpdateHandler = { connState in
+                    switch connState {
                     case .ready:
                         conn.send(content: requestData, completion: .contentProcessed { sendErr in
                             if let sendErr {
-                                timer.cancel()
-                                finish(.failure(CellularHTTPError.connectionFailed(sendErr.localizedDescription)))
+                                state.finish(.failure(CellularHTTPError.connectionFailed(sendErr.localizedDescription)))
                             } else {
                                 readMore()
                             }
                         })
                     case .failed(let err):
-                        timer.cancel()
-                        finish(.failure(CellularHTTPError.connectionFailed(err.localizedDescription)))
+                        state.finish(.failure(CellularHTTPError.connectionFailed(err.localizedDescription)))
                     case .cancelled:
-                        timer.cancel()
-                        finish(.failure(CellularHTTPError.cancelled))
+                        state.finish(.failure(CellularHTTPError.cancelled))
                     default:
                         break
                     }
