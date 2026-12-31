@@ -147,6 +147,15 @@ public final class AppContainer {
         joystickRouter.isNavigatingProvider = { [weak self] in
             self?.dashboard.isNavigating ?? false
         }
+        joystickRouter.isMovingFastProvider = { [weak self] in
+            guard let self else { return false }
+            let gpsSpeedKmh = max(0, (self.navigationCoordinator.currentLocation?.speed ?? 0) * 3.6)
+            let bikeSpeedKmh = max(self.tripperConnection.telemetryStore.telemetry.speedKmh, Double(self.obdManager.telemetry.speedKmh))
+            return max(gpsSpeedKmh, bikeSpeedKmh) > 2.0
+        }
+        joystickRouter.onExitNavigationToMenu = { [weak self] in
+            self?.exitNavigationToMenu()
+        }
         joystickRouter.onIdleStateChanged = { [weak self] isIdle in
             self?.diagnosticsLog.record(category: "Dash", message: isIdle ? "Dash entered Idle Clock." : "Dash woke from Idle Clock.")
             self?.pushTFTSnapshot()
@@ -298,7 +307,15 @@ public final class AppContainer {
             self?.onCarPlaySnapshotUpdated?(snap)
         }
         navigationCoordinator.onRouteChanged = { [weak self] route in
-            self?.onCarPlayRouteChanged?(route)
+            guard let self else { return }
+            self.joystickRouter.recordUserInteraction()
+            if route != nil {
+                self.joystickRouter.selectScreen(.navigation)
+            }
+            self.onCarPlayRouteChanged?(route)
+        }
+        navigationCoordinator.onExitNavigationRequested = { [weak self] in
+            self?.exitNavigationToMenu()
         }
         navigationCoordinator.onLocationUpdated = { [weak self] loc in
             self?.onCarPlayLocationUpdated?(loc)
@@ -381,6 +398,21 @@ public final class AppContainer {
                 self.pushTFTSnapshot()
             }
         }
+    }
+
+    /// Single centralized exit path for ALL route terminations (iPhone Stop Route, handlebar Back/Home,
+    /// arrival, cancel, or error): tears down route guidance, cancels active basemap/reroute tasks,
+    /// returns root state cleanly to `.menu`, and releases OEM media bar.
+    public func exitNavigationToMenu() {
+        joystickRouter.recordUserInteraction()
+        if navigationCoordinator.isNavigating {
+            navigationCoordinator.stopNavigation()
+        }
+        tftEngine.exitNavigationToMenu()
+        joystickRouter.returnToMenu(selecting: .navigation)
+        tripperConnection.releaseOEMMediaBar()
+        diagnosticsLog.record(category: "Nav", message: "Exited Navigation cleanly to root .menu.")
+        pushTFTSnapshot()
     }
 
     public func pushTFTSnapshot() {

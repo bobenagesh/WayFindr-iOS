@@ -351,25 +351,29 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         }
     }
 
-    // MARK: 0. Dash Menu Drawer (Opened via LHS Handlebar Home Button — High-Contrast Daylight 2x3 Grid)
+    // MARK: 0. Top-Level 2x3 Root Menu (Vertically Centered, Unified Monochrome SF Symbols)
 
     private func drawMenuDrawerScreen(in ctx: CGContext, fullRect: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
         let screens = TripperDashScreen.allCases
         drawText(
-            "MENU  •  SELECT FUNCTION",
-            in: CGRect(x: 0, y: 20, width: fullRect.width, height: 18),
+            "SAARATHI  •  MENU",
+            in: CGRect(x: 0, y: 22, width: fullRect.width, height: 18),
             font: MargTypography.uiPoppins(12, weight: .bold),
             color: UIColor(red: 0.49, green: 0.83, blue: 0.99, alpha: 1.0),
             alignment: .center
         )
 
-        let tileW: CGFloat = 104
-        let tileH: CGFloat = 62
-        let gapX: CGFloat = 10
-        let gapY: CGFloat = 12
+        // Vertically centered 2x3 grid inside 526x300 safe area (header y=22..40, footer y=262..280)
+        let tileW: CGFloat = 108
+        let tileH: CGFloat = 76
+        let gapX: CGFloat = 12
+        let gapY: CGFloat = 14
         let totalW = tileW * 3 + gapX * 2
+        let totalH = tileH * 2 + gapY
         let startX = (fullRect.width - totalW) / 2.0
-        let startY: CGFloat = 58
+        let startY = 44.0 + ((256.0 - 44.0) - totalH) / 2.0 // ~67 -> centered cleanly with zero bottom gap
+
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
 
         for (idx, screen) in screens.enumerated() {
             let col = idx % 3
@@ -384,23 +388,29 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             let bg = isSelected
                 ? palette.accentBlue.withAlphaComponent(0.36)
                 : UIColor(white: 1.0, alpha: snapshot.isLightTheme ? 0.12 : 0.14)
-            fillRoundedRect(ctx, rect: rect, radius: 14, color: bg)
+            fillRoundedRect(ctx, rect: rect, radius: 15, color: bg)
             ctx.setStrokeColor((isSelected ? palette.accentBlue : UIColor.white.withAlphaComponent(0.18)).cgColor)
             ctx.setLineWidth(isSelected ? 2.4 : 1.0)
-            ctx.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 14).cgPath)
+            ctx.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 15).cgPath)
             ctx.strokePath()
 
-            // Crisp monochrome icon above label for fast daylight glanceability
-            drawText(
-                menuIconGlyph(for: screen),
-                in: CGRect(x: rect.minX + 4, y: rect.minY + 9, width: rect.width - 8, height: 22),
-                font: MargTypography.uiPoppins(18, weight: .bold),
-                color: isSelected ? .white : UIColor(white: 0.92, alpha: 1.0),
-                alignment: .center
-            )
+            // Unified monochrome SF Symbol icon across all 6 tiles (no mixed emoji colors)
+            let iconTint: UIColor = isSelected ? .white : UIColor(white: 0.90, alpha: 1.0)
+            if let symImg = UIImage(systemName: menuSymbolName(for: screen), withConfiguration: symbolConfig)?
+                .withTintColor(iconTint, renderingMode: .alwaysOriginal) {
+                let sz = symImg.size
+                let iconRect = CGRect(
+                    x: rect.midX - sz.width / 2.0,
+                    y: rect.minY + 14 + (24 - sz.height) / 2.0,
+                    width: sz.width,
+                    height: sz.height
+                )
+                symImg.draw(in: iconRect)
+            }
+
             drawText(
                 screen.rawValue,
-                in: CGRect(x: rect.minX + 4, y: rect.minY + 35, width: rect.width - 8, height: 18),
+                in: CGRect(x: rect.minX + 4, y: rect.minY + 46, width: rect.width - 8, height: 18),
                 font: MargTypography.uiPoppins(12.5, weight: .bold),
                 color: palette.primaryText,
                 alignment: .center
@@ -408,22 +418,22 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         }
 
         drawText(
-            "Arrows: Move  •  Center: Open  •  Home: Close",
-            in: CGRect(x: 32, y: fullRect.maxY - 36, width: fullRect.width - 64, height: 18),
+            "◀▶▲▼ Select  •  ● Open",
+            in: CGRect(x: 32, y: fullRect.maxY - 34, width: fullRect.width - 64, height: 18),
             font: MargTypography.uiPoppins(11, weight: .semibold),
             color: UIColor(white: 0.88, alpha: 1.0),
             alignment: .center
         )
     }
 
-    private func menuIconGlyph(for screen: TripperDashScreen) -> String {
+    private func menuSymbolName(for screen: TripperDashScreen) -> String {
         switch screen {
-        case .navigation: return "➤"
-        case .music:      return "♫"
-        case .phone:      return "☎"
-        case .weather:    return "☀"
-        case .obd:        return "⚙"
-        case .tpms:       return "◎"
+        case .navigation: return "location.north.fill"
+        case .music:      return "music.note"
+        case .phone:      return "phone.fill"
+        case .weather:    return "cloud.sun.fill"
+        case .obd:        return "gauge.with.dots.needle.67percent"
+        case .tpms:       return "circle.dashed"
         }
     }
 
@@ -992,10 +1002,11 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         // Sub-Tab Pill Bar: Incoming | Recent | Missed (N)
         let tabY: CGFloat = 24
         let tabH: CGFloat = 22
+        let missedTitle = snapshot.missedCallsCount > 0 ? "Missed (\(snapshot.missedCallsCount))" : "Missed"
         let tabs: [(MargPhoneSubTab, String, CGRect)] = [
             (.incoming, "Incoming", CGRect(x: 112, y: tabY, width: 92, height: tabH)),
             (.recent, "Recent", CGRect(x: 212, y: tabY, width: 88, height: tabH)),
-            (.missed, "Missed (\(snapshot.missedCallsCount))", CGRect(x: 308, y: tabY, width: 106, height: tabH))
+            (.missed, missedTitle, CGRect(x: 308, y: tabY, width: 106, height: tabH))
         ]
         for (tab, label, rect) in tabs {
             let active = (snapshot.phoneSubTab == tab)

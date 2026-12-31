@@ -93,6 +93,40 @@ public enum TripperDashScreen: String, CaseIterable, Codable, Sendable, Identifi
     public var id: String { rawValue }
 }
 
+/// Single authoritative top-level TFT dash state machine: `.menu(selectedIndex: 0...5)` + 6 sibling screens.
+public enum DashRootScreen: Equatable, Sendable {
+    case menu(selectedIndex: Int)
+    case navigation
+    case music
+    case phone
+    case weather
+    case obd
+    case tpms
+
+    public var logLabel: String {
+        switch self {
+        case .menu(let idx): return "menu(\(idx))"
+        case .navigation: return "navigation"
+        case .music: return "music"
+        case .phone: return "phone"
+        case .weather: return "weather"
+        case .obd: return "obd"
+        case .tpms: return "tpms"
+        }
+    }
+
+    public init(screen: TripperDashScreen) {
+        switch screen {
+        case .navigation: self = .navigation
+        case .music: self = .music
+        case .phone: self = .phone
+        case .weather: self = .weather
+        case .obd: self = .obd
+        case .tpms: self = .tpms
+        }
+    }
+}
+
 /// Physical Royal Enfield 5-Way Handlebar Joystick (4 Directional + 1 Center Select) + LHS Home Button.
 public enum FiveWayJoystickKey: String, CaseIterable, Sendable {
     case up

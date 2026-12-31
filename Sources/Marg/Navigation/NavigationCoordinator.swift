@@ -31,6 +31,7 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
     public var onSnapshotUpdated: ((TFTNavigationSnapshot) -> Void)?
     public var onRouteChanged: ((MargRoutePlan?) -> Void)?
     public var onLocationUpdated: ((CLLocation) -> Void)?
+    public var onExitNavigationRequested: (() -> Void)?
     /// Returns whether the cluster uses 12-hour clock (`03 08 = AA`) so ETA matches the OEM clock.
     public var use12HourClockProvider: (() -> Bool)?
 
@@ -190,7 +191,11 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
                 )
                 self.startNavigation(to: target)
             } else {
-                self.stopNavigation()
+                if let onExit = self.onExitNavigationRequested {
+                    onExit()
+                } else {
+                    self.stopNavigation()
+                }
             }
         }
     }
