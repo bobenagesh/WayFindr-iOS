@@ -24,20 +24,26 @@ public struct H264StreamStats: Equatable, Sendable {
     public var fps: Double
     public var bitrateKbps: Int
     public var framesEncoded: Int
+    public var keyframesEncoded: Int
     public var rtpPacketsSent: Int
+    public var udpSendErrors: Int
     public var encoderRecoveries: Int
 
     public init(
         fps: Double = 0.0,
         bitrateKbps: Int = 0,
         framesEncoded: Int = 0,
+        keyframesEncoded: Int = 0,
         rtpPacketsSent: Int = 0,
+        udpSendErrors: Int = 0,
         encoderRecoveries: Int = 0
     ) {
         self.fps = fps
         self.bitrateKbps = bitrateKbps
         self.framesEncoded = framesEncoded
+        self.keyframesEncoded = keyframesEncoded
         self.rtpPacketsSent = rtpPacketsSent
+        self.udpSendErrors = udpSendErrors
         self.encoderRecoveries = encoderRecoveries
     }
 }
@@ -63,8 +69,11 @@ public final class H264RTPStreamer: @unchecked Sendable {
     private var rtpSeq: UInt16 = 0
     private var frameIndex: Int64 = 0
     private var framesEncoded: Int = 0
+    private var keyframesEncoded: Int = 0
     private var rtpPacketsSent: Int = 0
+    private var udpSendErrors: Int = 0
     private var encoderRecoveries: Int = 0
+    private var lastFrameHash: UInt64 = 0
 
     private var windowStart: CFAbsoluteTime = 0
     private var windowFrames: Int = 0
@@ -131,8 +140,13 @@ public final class H264RTPStreamer: @unchecked Sendable {
     }
 
     public func encode(pixelBuffer: CVPixelBuffer, targetFPS: Int, forceKeyframe: Bool = false) {
+        encode(pixelBuffer: pixelBuffer, targetFPS: targetFPS, forceKeyframe: forceKeyframe, frameHash: 0)
+    }
+
+    public func encode(pixelBuffer: CVPixelBuffer, targetFPS: Int, forceKeyframe: Bool = false, frameHash: UInt64) {
         encodeQueue.async { [weak self] in
             guard let self, self.isRunning else { return }
+            self.lastFrameHash = frameHash
             if self.compressionSession == nil {
                 guard self.createCompressionSession() else { return }
             }
@@ -247,8 +261,11 @@ public final class H264RTPStreamer: @unchecked Sendable {
 
         // Check if this access unit is a keyframe; if so, emit separate SPS & PPS Single-NAL RTP packets first.
         let isKeyframe = isSampleKeyframe(sampleBuffer)
-        if isKeyframe, let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer) {
-            emitParameterSetsSeparately(formatDesc: formatDesc, rtpTimestamp: rtpTimestamp)
+        if isKeyframe {
+            keyframesEncoded += 1
+            if let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer) {
+                emitParameterSetsSeparately(formatDesc: formatDesc, rtpTimestamp: rtpTimestamp)
+            }
         }
 
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
@@ -411,8 +428,17 @@ public final class H264RTPStreamer: @unchecked Sendable {
             fps: fps,
             bitrateKbps: kbps,
             framesEncoded: framesEncoded,
+            keyframesEncoded: keyframesEncoded,
             rtpPacketsSent: rtpPacketsSent,
+            udpSendErrors: udpSendErrors,
             encoderRecoveries: encoderRecoveries
+        )
+        DashAuditLogger.shared.log(
+            "RTP",
+            String(
+                format: "frames=%d kf=%d fps=%.1f kbps=%d pkts=%d err=%d rec=%d pbHash=0x%016llX",
+                framesEncoded, keyframesEncoded, fps, kbps, rtpPacketsSent, udpSendErrors, encoderRecoveries, lastFrameHash
+            )
         )
         onStatsUpdated?(stats)
     }
@@ -431,7 +457,7 @@ public final class H264RTPStreamer: @unchecked Sendable {
         if ifIndex > 0 {
             _ = setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &ifIndex, socklen_t(MemoryLayout<UInt32>.size))
         }
-        MargSanitizedLogger.info("[UDP] RTP :\(port) bound=\(ifIndex > 0 ? "en0(\(ifIndex))" : "UNBOUND")")
+        DashAuditLogger.shared.log("UDP", "RTP -> \(ip):\(port) bound=\(ifIndex > 0 ? "en0(\(ifIndex))" : "UNBOUND")")
 
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -461,6 +487,7 @@ public final class H264RTPStreamer: @unchecked Sendable {
             }
         }
         if sent < 0 {
+            udpSendErrors += 1
             let err = errno
             // Recover transparently if iOS reclaimed the BSD UDP FD across lock/minimize transitions.
             if err == EBADF || err == EPIPE || err == ENOTCONN || err == ENETRESET {

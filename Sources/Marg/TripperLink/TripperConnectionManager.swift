@@ -25,6 +25,8 @@ public final class TripperConnectionManager: ObservableObject {
     public let telemetryStore = DashTelemetryStore()
     public var onReadyForH264Stream: ((String) -> Void)?
     public var onStreamMustStop: (() -> Void)?
+    /// Live ambient temperature provider (°C) for `makeHeartbeat0044` (avoids hardcoded 24°C).
+    public var ambientTempProvider: (() -> Int)?
 
     private let socket = K1GUDPSocket()
     private let rollingSeq = K1GRollingSequence(start: 0)
@@ -88,9 +90,11 @@ public final class TripperConnectionManager: ObservableObject {
     private func sendImmediateKeepAliveBurst() {
         let batteryPct = UIDevice.current.batteryLevel >= 0 ? Int((UIDevice.current.batteryLevel * 100).rounded()) : 85
         let charging = (UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full)
+        let ambientC = ambientTempProvider?() ?? 26
         socket.send(
             K1GPacketCodec.makeHeartbeat0044(
                 seq: rollingSeq.next(),
+                ambientTempC: ambientC,
                 batteryPercent: batteryPct,
                 gpsOn: dashboard?.gpsAccuracyMeters != nil,
                 isCharging: charging
@@ -98,6 +102,7 @@ public final class TripperConnectionManager: ObservableObject {
         )
         socket.send(K1GPacketCodec.makeMetadata0030(seq: rollingSeq.next()))
         socket.send(K1GPacketCodec.makeProjectionFrame(seq: rollingSeq.next()))
+        DashAuditLogger.shared.log("K1G", "Sent immediate keep-alive burst (batt=\(batteryPct)% temp=\(ambientC)C)")
     }
 
     public func attach(
@@ -201,6 +206,18 @@ public final class TripperConnectionManager: ObservableObject {
             seq: rollingSeq
         )
         for pkt in packets { socket.send(pkt) }
+        DashAuditLogger.shared.log("K1G", "TX NowPlaying (05 17 55) playing=\(isPlaying)")
+    }
+
+    /// Releases the OEM yellow `|<` / `>|` media strip (`05 17 AA`) so the native clock/signal/temp strip remains visible during Navigation.
+    public func releaseOEMMediaBar() {
+        guard phase.isConnectedOrStreaming else { return }
+        let pkt = K1GPacketCodec.encode(
+            segments: [K1GSegment(type: .navInfo, sub: 0x17, payload: Data([0xAA]))],
+            seq: rollingSeq.next()
+        )
+        socket.send(pkt)
+        DashAuditLogger.shared.log("K1G", "TX Release OEM media bar (05 17 AA)")
     }
 
     public func sendCallState(_ code: K1GConstants.CallStateCode) {
@@ -241,9 +258,14 @@ public final class TripperConnectionManager: ObservableObject {
             receivedAuthOK = false
 
             let burst = K1GPacketCodec.buildInitialGreetingBurst(hostname: UIDevice.current.name, seq: rollingSeq)
-            for pkt in burst {
+            DashAuditLogger.shared.log("K1G", "Handshake attempt \(attempt)/\(K1GConstants.bootRaceMaxAttempts) for \(ssid)")
+            for (idx, pkt) in burst.enumerated() {
                 if Task.isCancelled { return }
                 socket.send(pkt)
+                // On retry attempts >= 2, also emit subnet broadcast for packet 0 (requestPubkey) in case dash gateway differs.
+                if attempt >= 2 && idx == 0 {
+                    socket.sendBroadcast(pkt)
+                }
                 try? await Task.sleep(nanoseconds: K1GConstants.burstInterPacketDelayNs)
             }
 
@@ -251,6 +273,7 @@ public final class TripperConnectionManager: ObservableObject {
                 self?.pendingModulus != nil && self?.pendingExponent != nil
             }
             guard gotKey, let mod = pendingModulus, let exp = pendingExponent else {
+                DashAuditLogger.shared.log("K1G", "Attempt \(attempt): no RSA pubkey on :2002 within \(Int(K1GConstants.handshakeStepTimeoutSec))s")
                 logStore?.record(category: "K1G", message: "Boot-race attempt \(attempt): awaiting RSA pubkey on :2002.")
                 try? await Task.sleep(nanoseconds: UInt64(K1GConstants.bootRaceRetryDelaySec * 1_000_000_000))
                 continue
@@ -261,7 +284,9 @@ public final class TripperConnectionManager: ObservableObject {
                 let aesKey = try K1GRSAHandshake.generateAES256Key()
                 let ct = try K1GRSAHandshake.encryptSessionKey(ssid: ssid, aesKey: aesKey, bikePublicKey: bikeKey)
                 socket.send(K1GPacketCodec.makeSessionKey(ciphertext: ct, seq: rollingSeq.next()))
+                DashAuditLogger.shared.log("K1G", "TX RSA-encrypted session key (128B) for ssid=\(ssid)")
             } catch {
+                DashAuditLogger.shared.log("K1G", "RSA session key error: \(error.localizedDescription)")
                 updatePhase(.error(error.localizedDescription))
                 return
             }
@@ -270,6 +295,7 @@ public final class TripperConnectionManager: ObservableObject {
                 self?.receivedAuthOK == true
             }
             if authOK {
+                DashAuditLogger.shared.log("K1G", "RX Auth OK (07 01 01) on attempt \(attempt)")
                 authenticated = true
                 break
             }
@@ -304,6 +330,7 @@ public final class TripperConnectionManager: ObservableObject {
         if Task.isCancelled { return }
 
         socket.send(K1GPacketCodec.makeProjectionOn(seq: rollingSeq.next()))
+        DashAuditLogger.shared.log("K1G", "TX PROJECTION_ON (06 05 55) after 4x RouteCard + 0.45s warmup")
         updatePhase(.streaming(ssid: ssid))
         onReadyForH264Stream?(ssid)
         startHeartbeatAndWatchdog(ssid: ssid)
@@ -321,6 +348,7 @@ public final class TripperConnectionManager: ObservableObject {
 
             let silence = Date().timeIntervalSince(self.telemetryStore.lastRxTimestamp)
             if self.telemetryStore.lastRxTimestamp != .distantPast && silence > K1GConstants.rxSilenceTimeoutSec {
+                DashAuditLogger.shared.log("K1G", "RX silence >\(Int(K1GConstants.rxSilenceTimeoutSec))s; autoReconnect=\(self.autoReconnectEnabled)")
                 self.logStore?.record(category: "WiFi", message: "Dash silent >\(Int(K1GConstants.rxSilenceTimeoutSec))s; triggering automatic reconnect to \(ssid).")
                 if self.autoReconnectEnabled {
                     self.connectToConfirmedVehicle(ssid: ssid)
@@ -332,9 +360,11 @@ public final class TripperConnectionManager: ObservableObject {
 
             let batteryPct = UIDevice.current.batteryLevel >= 0 ? Int((UIDevice.current.batteryLevel * 100).rounded()) : 85
             let charging = (UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full)
+            let ambientC = self.ambientTempProvider?() ?? 26
             self.socket.send(
                 K1GPacketCodec.makeHeartbeat0044(
                     seq: self.rollingSeq.next(),
+                    ambientTempC: ambientC,
                     batteryPercent: batteryPct,
                     gpsOn: self.dashboard?.gpsAccuracyMeters != nil,
                     isCharging: charging
@@ -349,16 +379,41 @@ public final class TripperConnectionManager: ObservableObject {
 
     private func handleInboundDatagram(_ data: Data) {
         let segments = K1GPacketCodec.decode(data)
-        guard !segments.isEmpty else { return }
+        guard !segments.isEmpty else {
+            DashAuditLogger.shared.log("UDP", "RX :2002 undecodable (\(data.count)B) raw=\(DashAuditLogger.hex(data))")
+            return
+        }
 
-        for seg in segments where seg.type == K1GConstants.SegType.auth.rawValue {
-            switch seg.sub {
-            case K1GConstants.AuthSub.modulus.rawValue where seg.payload.count == K1GConstants.rsaCiphertextLength:
-                pendingModulus = seg.payload
-            case K1GConstants.AuthSub.exponent.rawValue where !seg.payload.isEmpty:
-                pendingExponent = seg.payload
-            case K1GConstants.AuthSub.status.rawValue where seg.payload == Data([0x01]):
-                receivedAuthOK = true
+        for seg in segments {
+            switch seg.type {
+            case K1GConstants.SegType.auth.rawValue:
+                switch seg.sub {
+                case K1GConstants.AuthSub.modulus.rawValue where seg.payload.count == K1GConstants.rsaCiphertextLength:
+                    pendingModulus = seg.payload
+                    DashAuditLogger.shared.log("K1G", "RX RSA modulus (128B)")
+                case K1GConstants.AuthSub.exponent.rawValue where !seg.payload.isEmpty:
+                    pendingExponent = seg.payload
+                    DashAuditLogger.shared.log("K1G", "RX RSA exponent=\(DashAuditLogger.hex(seg.payload))")
+                case K1GConstants.AuthSub.status.rawValue:
+                    DashAuditLogger.shared.log("K1G", "RX Auth status 07 01 payload=\(DashAuditLogger.hex(seg.payload))")
+                    if seg.payload == Data([0x01]) {
+                        receivedAuthOK = true
+                    }
+                default:
+                    break
+                }
+            case K1GConstants.SegType.button.rawValue:
+                // Full non-truncated uppercase hex for all inbound 09 xx joystick/button frames.
+                DashAuditLogger.shared.log(
+                    "JOY",
+                    "RX 09 \(String(format: "%02X", seg.sub)) payload=\(DashAuditLogger.hex(seg.payload)) full=\(DashAuditLogger.hex(data))"
+                )
+            case 0x03, 0x0F:
+                // TODO: Confirm 03 xx (clock/unit prefs) & 0F xx (dash time/ambient) payloads from live bike log.
+                DashAuditLogger.shared.log(
+                    "K1G",
+                    "RX \(String(format: "%02X %02X", seg.type, seg.sub)) payload=\(DashAuditLogger.hex(seg.payload))"
+                )
             default:
                 break
             }

@@ -18,7 +18,11 @@ import UIKit
 
 public struct SendablePixelBuffer: @unchecked Sendable {
     public let buffer: CVPixelBuffer
-    public init(_ buffer: CVPixelBuffer) { self.buffer = buffer }
+    public let frameHash: UInt64
+    public init(_ buffer: CVPixelBuffer, frameHash: UInt64 = 0) {
+        self.buffer = buffer
+        self.frameHash = frameHash
+    }
 }
 
 public final class TFTDisplayEngine: @unchecked Sendable {
@@ -38,11 +42,15 @@ public final class TFTDisplayEngine: @unchecked Sendable {
     private var pixelBufferPool: CVPixelBufferPool?
     private var timer: DispatchSourceTimer?
     private var isRunning: Bool = false
-    private var currentFPS: Int = 8
+    private var currentFPS: Int = 10
     private var frameTick: Int = 0
     private var displayedRPM: Double = 0.0
     private var mapZoomScale: Double = 1.0
     private let himalayanMarkerImage: CGImage?
+    #if DEBUG
+    /// Debug-only isolation toggle: fills 526x300 with solid Red -> Green -> Blue (1 s each) to isolate RTP transport from UI rendering.
+    public var debugRGBTestPatternEnabled: Bool = false
+    #endif
 
     private let snapshotLock = NSLock()
     private var latestSnapshot = TFTRenderSnapshot()
@@ -117,10 +125,10 @@ public final class TFTDisplayEngine: @unchecked Sendable {
     public func updateThermalState(_ state: ProcessInfo.ThermalState) {
         let nextFPS: Int
         switch state {
-        case .nominal: nextFPS = 8
-        case .fair: nextFPS = 6
-        case .serious, .critical: nextFPS = 4
-        @unknown default: nextFPS = 6
+        case .nominal: nextFPS = 10
+        case .fair: nextFPS = 8
+        case .serious, .critical: nextFPS = 6
+        @unknown default: nextFPS = 8
         }
         renderQueue.async { [weak self] in
             guard let self, self.currentFPS != nextFPS else { return }
@@ -189,6 +197,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         frameTick += 1
         snap.flashPhaseOn = ((frameTick / max(1, currentFPS / 3)) % 2) == 0
 
+        var frameHash: UInt64 = 0
         CVPixelBufferLockBaseAddress(pb, [])
         if let base = CVPixelBufferGetBaseAddress(pb) {
             let bytesPerRow = CVPixelBufferGetBytesPerRow(pb)
@@ -202,17 +211,44 @@ public final class TFTDisplayEngine: @unchecked Sendable {
                 space: colorSpace,
                 bitmapInfo: bitmapInfo
             ) {
+                #if DEBUG
+                if debugRGBTestPatternEnabled {
+                    let phase = (frameTick / max(1, currentFPS)) % 3
+                    let testColor: UIColor = (phase == 0) ? .systemRed : (phase == 1 ? .systemGreen : .systemBlue)
+                    ctx.setFillColor(testColor.cgColor)
+                    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                } else {
+                    ctx.translateBy(x: 0, y: CGFloat(height))
+                    ctx.scaleBy(x: 1, y: -1)
+                    UIGraphicsPushContext(ctx)
+                    drawTFTFrame(in: ctx, snapshot: snap)
+                    UIGraphicsPopContext()
+                }
+                #else
                 // Flip to UIKit top-left origin so UIGraphics/NSString drawing is crisp & natural.
                 ctx.translateBy(x: 0, y: CGFloat(height))
                 ctx.scaleBy(x: 1, y: -1)
                 UIGraphicsPushContext(ctx)
                 drawTFTFrame(in: ctx, snapshot: snap)
                 UIGraphicsPopContext()
+                #endif
             }
+            // Fast 64-sample FNV-1a pre-encode pixel-buffer hash to distinguish renderer stalls from encoder stalls.
+            let totalBytes = bytesPerRow * height
+            let step = max(4, totalBytes / 64)
+            let ptr = base.assumingMemoryBound(to: UInt8.self)
+            var h: UInt64 = 14695981039346656037
+            var off = 0
+            while off + 3 < totalBytes {
+                h ^= UInt64(ptr[off]) | (UInt64(ptr[off + 1]) << 8) | (UInt64(ptr[off + 2]) << 16)
+                h = h &* 1099511628211
+                off += step
+            }
+            frameHash = h
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
 
-        onFrameReady?(SendablePixelBuffer(pb), currentFPS)
+        onFrameReady?(SendablePixelBuffer(pb, frameHash: frameHash), currentFPS)
         if frameTick % max(1, currentFPS) == 1 {
             onProjectionLatchTick?()
         }
@@ -302,23 +338,6 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         // Priority Overlay 2: Symmetric 32 PSI TPMS Translucent Fill + Bezel-Hugging Circular Flash Arch
         if let alert = snapshot.highestTPMSAlert {
             drawTPMSFlashOverlay(in: ctx, fullRect: fullRect, alert: alert, recommendedPSI: snapshot.recommendedPSI, flashOn: snapshot.flashPhaseOn)
-        } else if !snapshot.isMenuDrawerOpen && snapshot.activeScreen == .navigation && snapshot.navigation.isNavigating {
-            // RPM shift-light arch is shown ONLY on the active Navigation page.
-            // Live vehicle RPM strictly from OBD-II (when connected) or live bike telemetry; 0 when disconnected.
-            let liveVehicleRPM: Double
-            if snapshot.obd.isConnected {
-                liveVehicleRPM = snapshot.obd.rpm
-            } else if snapshot.bike.hasLiveTelemetry {
-                liveVehicleRPM = Double(snapshot.bike.rpm)
-            } else {
-                liveVehicleRPM = 0.0
-            }
-            if liveVehicleRPM <= 1.0 {
-                displayedRPM = 0.0
-            } else {
-                displayedRPM += (liveVehicleRPM - displayedRPM) * 0.28
-            }
-            drawRPMEdgeIndicatorRing(in: ctx, fullRect: fullRect, rpm: displayedRPM, flashOn: snapshot.flashPhaseOn, trackColor: palette.rpmTrack)
         }
     }
 

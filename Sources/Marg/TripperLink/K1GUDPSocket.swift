@@ -16,12 +16,14 @@ public final class K1GUDPSocket: @unchecked Sendable {
     private var fd: Int32 = -1
     private var readSource: DispatchSourceRead?
     private var destAddr = sockaddr_in()
+    private var broadcastAddr: sockaddr_in?
     private var expectedSourceIP: in_addr_t = 0
     private var packetHandler: (@Sendable (Data) -> Void)?
     private var lastDashIPv4: String = K1GConstants.dashIPv4
     private var lastTxPort: UInt16 = K1GConstants.txPort
     private var lastRxPort: UInt16 = K1GConstants.rxPort
     private var isOpen: Bool = false
+    private var droppedSourceCount: Int = 0
 
     public init() {}
 
@@ -63,13 +65,18 @@ public final class K1GUDPSocket: @unchecked Sendable {
         var yes: Int32 = 1
         _ = setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
         _ = setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+        _ = setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
 
         // Pin control socket to Wi-Fi (en0) so iOS never routes 192.168.1.1 over Cellular (pdp_ip0).
         var ifIndex = if_nametoindex("en0")
         if ifIndex > 0 {
             _ = setsockopt(sock, IPPROTO_IP, IP_BOUND_IF, &ifIndex, socklen_t(MemoryLayout<UInt32>.size))
         }
-        MargSanitizedLogger.info("[UDP] Control :\(rxPort)->:\(txPort) bound=\(ifIndex > 0 ? "en0(\(ifIndex))" : "UNBOUND")")
+        let bcastIP = Self.en0BroadcastIPv4()
+        DashAuditLogger.shared.log(
+            "UDP",
+            "Control :\(rxPort)->\(dashIPv4):\(txPort) bound=\(ifIndex > 0 ? "en0(\(ifIndex))" : "UNBOUND") bcast=\(bcastIP ?? "none")"
+        )
 
         let flags = fcntl(sock, F_GETFL, 0)
         if flags >= 0 {
@@ -102,6 +109,20 @@ public final class K1GUDPSocket: @unchecked Sendable {
         self.fd = sock
         self.destAddr = dest
         self.expectedSourceIP = dest.sin_addr.s_addr
+        self.droppedSourceCount = 0
+        if let bcastIP {
+            var bAddr = sockaddr_in()
+            bAddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            bAddr.sin_family = sa_family_t(AF_INET)
+            bAddr.sin_port = txPort.bigEndian
+            if bcastIP.withCString({ inet_pton(AF_INET, $0, &bAddr.sin_addr) }) == 1 {
+                self.broadcastAddr = bAddr
+            } else {
+                self.broadcastAddr = nil
+            }
+        } else {
+            self.broadcastAddr = nil
+        }
 
         let source = DispatchSource.makeReadSource(fileDescriptor: sock, queue: ioQueue)
         let capturedFD = sock
@@ -134,6 +155,48 @@ public final class K1GUDPSocket: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    /// Sends a datagram to the derived `en0` subnet broadcast address on UDP `:2000` (used as boot-race discovery fallback).
+    public func sendBroadcast(_ data: Data) {
+        ioQueue.async { [weak self] in
+            guard let self, self.isOpen, self.fd >= 0, var bAddr = self.broadcastAddr else { return }
+            let destLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = data.withUnsafeBytes { rawBuf in
+                guard let base = rawBuf.baseAddress else { return ssize_t(-1) }
+                return withUnsafePointer(to: &bAddr) { destPtr in
+                    destPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                        Darwin.sendto(self.fd, base, data.count, 0, saPtr, destLen)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func en0BroadcastIPv4() -> String? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            let iface = current.pointee
+            if let addrPtr = iface.ifa_addr,
+               addrPtr.pointee.sa_family == UInt8(AF_INET),
+               let namePtr = iface.ifa_name,
+               String(cString: namePtr) == "en0",
+               let maskPtr = iface.ifa_netmask {
+                let ip = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                let mask = maskPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                var bcast = in_addr(s_addr: ip | ~mask)
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                if inet_ntop(AF_INET, &bcast, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                    let bytes = buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+                    return String(decoding: bytes, as: UTF8.self)
+                }
+            }
+            ptr = iface.ifa_next
+        }
+        return nil
     }
 
     private func sendLocked(_ data: Data) -> ssize_t {
@@ -186,7 +249,21 @@ public final class K1GUDPSocket: @unchecked Sendable {
                 }
             }
             if n <= 0 { break }
-            guard fromAddr.sin_addr.s_addr == expectedSourceIP else { continue }
+            if fromAddr.sin_addr.s_addr != expectedSourceIP {
+                droppedSourceCount += 1
+                if droppedSourceCount <= 3 || droppedSourceCount % 50 == 0 {
+                    var ip = fromAddr.sin_addr
+                    var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    let ipStr: String
+                    if inet_ntop(AF_INET, &ip, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                        ipStr = String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                    } else {
+                        ipStr = "unknown"
+                    }
+                    DashAuditLogger.shared.log("UDP", "Dropped :2002 datagram from unexpected src=\(ipStr) (\(n)B)")
+                }
+                continue
+            }
             packetHandler?(Data(buffer[0..<n]))
         }
     }

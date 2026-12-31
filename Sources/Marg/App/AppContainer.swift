@@ -201,19 +201,38 @@ public final class AppContainer {
             self?.diagnosticsLog.record(category: "Nav", message: "Joystick: Recenter map.")
         }
         joystickRouter.onScreenChanged = { [weak self] screen in
-            self?.diagnosticsLog.record(category: "Dash", message: "5-way joystick switched screen to \(screen.rawValue).")
-            self?.pushTFTSnapshot()
+            guard let self else { return }
+            self.diagnosticsLog.record(category: "Dash", message: "5-way joystick switched screen to \(screen.rawValue).")
+            if screen == .music {
+                let track = self.phoneMedia.currentTrack
+                if !track.title.isEmpty {
+                    self.tripperConnection.sendNowPlaying(
+                        title: track.title,
+                        album: track.album,
+                        artist: track.artist,
+                        isPlaying: track.isPlaying
+                    )
+                }
+            } else {
+                // Release OEM yellow media strip so native clock/signal/temp stays visible outside Music.
+                self.tripperConnection.releaseOEMMediaBar()
+            }
+            self.pushTFTSnapshot()
         }
 
         // 2. Phone Media & CallKit -> K1G Tripper Dash metadata packets
         phoneMedia.onTrackChanged = { [weak self] track in
-            self?.tripperConnection.sendNowPlaying(
-                title: track.title,
-                album: track.album,
-                artist: track.artist,
-                isPlaying: track.isPlaying
-            )
-            self?.pushTFTSnapshot()
+            guard let self else { return }
+            // Only send 05 17 55 (OEM media bar) when Music screen is active so Navigation never shows `|< >|`.
+            if self.joystickRouter.activeScreen == .music {
+                self.tripperConnection.sendNowPlaying(
+                    title: track.title,
+                    album: track.album,
+                    artist: track.artist,
+                    isPlaying: track.isPlaying
+                )
+            }
+            self.pushTFTSnapshot()
         }
         phoneMedia.onCallStatusChanged = { [weak self] status in
             self?.tripperConnection.sendCallState(status.k1gCode)
@@ -280,10 +299,14 @@ public final class AppContainer {
     }
 
     private func wireStage5TFTPipeline() {
+        tripperConnection.ambientTempProvider = { [weak self] in
+            Int((self?.weatherProvider.weather.temperatureC ?? 26.0).rounded())
+        }
+
         // Off-main direct handoff from CoreGraphics renderQueue -> VideoToolbox encodeQueue
         let streamer = h264Streamer
         tftEngine.onFrameReady = { sendablePB, targetFPS in
-            streamer.encode(pixelBuffer: sendablePB.buffer, targetFPS: targetFPS)
+            streamer.encode(pixelBuffer: sendablePB.buffer, targetFPS: targetFPS, frameHash: sendablePB.frameHash)
         }
 
         tftEngine.onProjectionLatchTick = { [weak self] in
@@ -304,6 +327,9 @@ public final class AppContainer {
             guard let self else { return }
             self.navigationCoordinator.setBackgroundStreamingKeepAlive(true)
             self.joystickRouter.resetInactivityTimer()
+            if self.joystickRouter.activeScreen != .music {
+                self.tripperConnection.releaseOEMMediaBar()
+            }
             self.tftEngine.updateThermalState(self.thermalMonitor.thermalState)
             self.pushTFTSnapshot()
             self.h264Streamer.start(dashIPv4: K1GConstants.dashIPv4, videoPort: K1GConstants.videoPort)
