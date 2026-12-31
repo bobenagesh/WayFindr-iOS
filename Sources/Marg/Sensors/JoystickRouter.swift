@@ -272,10 +272,18 @@ public final class JoystickRouter: ObservableObject {
                 lastActionSummary = "Nav: Cycle Voice"
                 onCycleVoiceMode?()
                 logInput(screenBefore, rawHex, "nav_cycle_voice", focusBefore)
-            case .right, .centerTap:
+            case .right:
                 lastActionSummary = "Nav: Recenter"
                 onRecenterMap?()
                 logInput(screenBefore, rawHex, "nav_recenter", focusBefore)
+            case .centerTap:
+                lastActionSummary = "Nav: Exit Route"
+                if let onExitNavigationToMenu {
+                    onExitNavigationToMenu()
+                } else {
+                    returnToMenu(selecting: .navigation)
+                }
+                logInput(screenBefore, rawHex, "nav_center_exit_route", focusBefore)
             default:
                 break
             }

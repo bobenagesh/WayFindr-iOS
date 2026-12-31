@@ -175,12 +175,24 @@ final class MargCoreTests: XCTestCase {
         router.selectScreen(.navigation)
         var playPauseCount = 0
         var recenterCount = 0
+        var exitRouteCount = 0
         router.onTogglePlayPause = { playPauseCount += 1 }
         router.onRecenterMap = { recenterCount += 1 }
+        router.onExitNavigationToMenu = {
+            exitRouteCount += 1
+            router.returnToMenu(selecting: .navigation)
+        }
 
+        // Right recenters map
+        router.handle(key: .right)
+        XCTAssertEqual(recenterCount, 1)
+        XCTAssertEqual(playPauseCount, 0)
+
+        // Center press exits current navigation route back to .menu (never triggers Music)
         router.handle(key: .centerTap)
         XCTAssertEqual(playPauseCount, 0)
-        XCTAssertEqual(recenterCount, 1)
+        XCTAssertEqual(exitRouteCount, 1)
+        XCTAssertEqual(router.rootScreen, .menu(selectedIndex: 0))
     }
 
     @MainActor
