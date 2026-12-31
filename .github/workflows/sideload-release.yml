@@ -44,6 +44,27 @@ jobs:
           fi
           xcodegen generate --spec project.yml
 
+      - name: Inject CARTO_API_KEY into Info.plist
+        env:
+          CARTO_API_KEY: ${{ secrets.CARTO_API_KEY }}
+        run: |
+          if [ -z "${CARTO_API_KEY}" ]; then
+            echo "Error: CARTO_API_KEY secret is empty. Configure repository secret CARTO_API_KEY before releasing." >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os, pathlib, plistlib
+
+          plist_path = pathlib.Path("Resources/Info.plist")
+          key = os.environ["CARTO_API_KEY"].strip()
+          if not key:
+              raise SystemExit("Error: CARTO_API_KEY is empty after stripping whitespace.")
+          data = plistlib.loads(plist_path.read_bytes())
+          data["MAP_TILE_API_KEY"] = key
+          plist_path.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_XML))
+          PY
+          plutil -lint Resources/Info.plist
+
       - name: Build & Package Unsigned Marg-unsigned.ipa
         id: build_ipa
         env:

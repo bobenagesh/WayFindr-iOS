@@ -217,6 +217,19 @@ public final class MargAppearanceSettings: ObservableObject {
         }
     }
 
+    @Published public var dashBasemap: DashBasemapKind {
+        didSet {
+            UserDefaults.standard.set(dashBasemap.rawValue, forKey: dashBasemapKey)
+            onDashBasemapChanged?(dashBasemap)
+        }
+    }
+
+    @Published public var showMapKitLegalNotice: Bool {
+        didSet {
+            UserDefaults.standard.set(showMapKitLegalNotice, forKey: mapKitLegalNoticeKey)
+        }
+    }
+
     /// User-configurable Liquid Glass surface opacity (`0.25` ultra-translucent ... `0.95` crisp frost).
     @Published public var glassTransparency: Double {
         didSet {
@@ -232,11 +245,14 @@ public final class MargAppearanceSettings: ObservableObject {
     public var onTFTThemeChanged: ((MargTFTMapThemeMode) -> Void)?
     public var onNavigationMarkerChanged: ((MargNavigationMarkerStyle) -> Void)?
     public var onMapProviderChanged: ((MargMapProviderOption) -> Void)?
+    public var onDashBasemapChanged: ((DashBasemapKind) -> Void)?
 
     private let modeKey = "com.marg.ui.appearanceMode"
     private let tftThemeKey = "com.marg.tft.mapThemeMode"
     private let markerKey = "com.marg.nav.markerStyle"
     private let mapProviderKey = "com.marg.nav.mapProvider"
+    private let dashBasemapKey = "com.marg.tft.dashBasemap"
+    private let mapKitLegalNoticeKey = "com.marg.tft.showMapKitLegalNotice"
     private let transparencyKey = "com.marg.ui.glassTransparency"
 
     public init() {
@@ -263,6 +279,17 @@ public final class MargAppearanceSettings: ObservableObject {
             self.mapProvider = parsedMap
         } else {
             self.mapProvider = .osm
+        }
+        if let rawBasemap = UserDefaults.standard.string(forKey: "com.marg.tft.dashBasemap"),
+           let parsedBasemap = DashBasemapKind(rawValue: rawBasemap) {
+            self.dashBasemap = parsedBasemap
+        } else {
+            self.dashBasemap = .cartoDark
+        }
+        if UserDefaults.standard.object(forKey: "com.marg.tft.showMapKitLegalNotice") != nil {
+            self.showMapKitLegalNotice = UserDefaults.standard.bool(forKey: "com.marg.tft.showMapKitLegalNotice")
+        } else {
+            self.showMapKitLegalNotice = true
         }
         let savedAlpha = UserDefaults.standard.object(forKey: "com.marg.ui.glassTransparency") as? Double
         self.glassTransparency = min(max(savedAlpha ?? 0.68, 0.25), 0.95)

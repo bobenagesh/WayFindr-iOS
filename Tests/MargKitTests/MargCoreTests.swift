@@ -288,4 +288,107 @@ final class MargCoreTests: XCTestCase {
         XCTAssertEqual(coords[0].latitude, 38.5, accuracy: 0.0001)
         XCTAssertEqual(coords[0].longitude, -120.2, accuracy: 0.0001)
     }
+
+    func testMapTileConfigPlaceholderRejectionAndRedaction() {
+        XCTAssertEqual(MapTileConfig.providerCacheID, "carto_dark_all")
+        XCTAssertEqual(MapTileConfig.maxZoom, 20)
+        XCTAssertNil(BasemapConfig.rasterURLTemplate(for: .cartoDark, apiKey: ""))
+        XCTAssertNil(BasemapConfig.rasterURLTemplate(for: .cartoDark, apiKey: "$(MAP_TILE_API_KEY)"))
+        XCTAssertEqual(
+            BasemapConfig.rasterURLTemplate(for: .cartoDark, apiKey: "  AbC123xYz \n"),
+            "https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png?key=AbC123xYz"
+        )
+        XCTAssertEqual(
+            BasemapConfig.rasterURLTemplate(for: .cartoVoyager, apiKey: "Key1"),
+            "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png?key=Key1"
+        )
+        XCTAssertEqual(
+            BasemapConfig.rasterURLTemplate(for: .osmStandard),
+            "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+        )
+        let redacted = BasemapConfig.redactedURL("https://basemaps.cartocdn.com/rastertiles/dark_all/14/11534/7382.png?key=SecretVal123")
+        XCTAssertFalse(redacted.contains("SecretVal123"))
+        XCTAssertTrue(redacted.contains("REDACTED"))
+    }
+
+    // MARK: - 8. Free-Only DashBasemapProvider Policies, OSM Compliance & MapKit Geometry
+
+    func testBasemapPoliciesEnforceCellularPrefetchAndDiskCacheRules() {
+        for carto in [DashBasemapKind.cartoDark, .cartoVoyager, .cartoLight] {
+            XCTAssertTrue(carto.policy.usesCellularNWConnection)
+            XCTAssertTrue(carto.policy.allowsDiskCache)
+            XCTAssertTrue(carto.policy.allowsRoutePrefetch)
+            XCTAssertEqual(carto.maxZoom, 20)
+        }
+
+        XCTAssertTrue(DashBasemapKind.osmStandard.policy.usesCellularNWConnection)
+        XCTAssertTrue(DashBasemapKind.osmStandard.policy.allowsDiskCache)
+        XCTAssertFalse(DashBasemapKind.osmStandard.policy.allowsRoutePrefetch)
+        XCTAssertTrue(DashBasemapKind.osmStandard.policy.respectsHTTPCacheMetadata)
+        XCTAssertEqual(DashBasemapKind.osmStandard.maxZoom, 19)
+
+        for mk in [DashBasemapKind.appleMapKitDark, .appleMapKitLight] {
+            XCTAssertFalse(mk.policy.usesCellularNWConnection)
+            XCTAssertFalse(mk.policy.allowsDiskCache)
+            XCTAssertFalse(mk.policy.allowsRoutePrefetch)
+        }
+    }
+
+    func testOSMUserAgentHasGitHubRepoZeroEmailAndNoBrowserImpersonation() {
+        let ua = OSMConfig.userAgent
+        XCTAssertTrue(ua.contains("https://github.com/bobenagesh/WayFindr-iOS"))
+        XCTAssertFalse(ua.contains("@"))
+        XCTAssertFalse(ua.contains("Mozilla"))
+        XCTAssertFalse(ua.contains("Chrome"))
+        XCTAssertFalse(ua.contains("Safari"))
+    }
+
+    func testOSMCacheMetadataParsingAndFallbackTTL() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let expMaxAge = BasemapConfig.parseExpiry(cacheControl: "public, max-age=3600", expires: nil, now: now)
+        XCTAssertEqual(expMaxAge.timeIntervalSince(now), 3600, accuracy: 1.0)
+
+        let expHeader = BasemapConfig.parseExpiry(cacheControl: nil, expires: "Wed, 15 Nov 2023 00:00:00 GMT", now: now)
+        XCTAssertGreaterThan(expHeader, now)
+
+        let expFallback = BasemapConfig.parseExpiry(cacheControl: nil, expires: nil, now: now)
+        XCTAssertEqual(expFallback.timeIntervalSince(now), 7 * 24 * 3600, accuracy: 1.0)
+    }
+
+    func testMapKitSnapshotSquareSizeRefreshTriggerAndCornerVisibility() {
+        let side = MapKitDashSnapshotProvider.minimumSnapshotSquareSide(
+            canvasSize: CGSize(width: 526, height: 300),
+            anchor: CGPoint(x: 263, y: 195)
+        )
+        XCTAssertEqual(side, 660, accuracy: 1.0)
+
+        let base = MargCoordinate(latitude: 18.5200, longitude: 73.8500)
+        let near = MargCoordinate(latitude: 18.5205, longitude: 73.8500) // ~55 m
+        let far = MargCoordinate(latitude: 18.5220, longitude: 73.8500)  // ~222 m
+        XCTAssertFalse(MapKitDashSnapshotProvider.needsRefresh(
+            cachedCenter: base, cachedMetersPerPx: 3.0, cachedKind: .appleMapKitDark,
+            rider: near, metersPerPx: 3.0, kind: .appleMapKitDark
+        ))
+        XCTAssertTrue(MapKitDashSnapshotProvider.needsRefresh(
+            cachedCenter: base, cachedMetersPerPx: 3.0, cachedKind: .appleMapKitDark,
+            rider: far, metersPerPx: 3.0, kind: .appleMapKitDark
+        ))
+
+        // Verify corner visibility helper runs cleanly across 0/45/90/180/270°
+        for hdg in [0.0, 45.0, 90.0, 180.0, 270.0] {
+            let v = MapKitDashSnapshotProvider.rotatedCornerVisibility(snapshotSide: side, headingDegrees: hdg)
+            XCTAssertFalse(v.anyBottomCornerVisibleInBezel) // 660x660 corners lie outside r=254 round bezel
+        }
+    }
+
+    func testMercatorTileMathAlignsWithHeadingUpProjection() {
+        let lat = 18.5204
+        let lon = 73.8567
+        let z = MercatorTileMath.bestZoom(latitude: lat, targetMetersPerPx: 3.0, maxZoom: 19)
+        XCTAssertTrue((15...17).contains(z))
+        let frac = MercatorTileMath.fractionalTile(latitude: lat, longitude: lon, zoom: z)
+        let topLeft = MercatorTileMath.tileTopLeftCoordinate(z: z, x: Int(floor(frac.x)), y: Int(floor(frac.y)))
+        XCTAssertGreaterThanOrEqual(topLeft.latitude, lat)
+        XCTAssertLessThanOrEqual(topLeft.longitude, lon)
+    }
 }

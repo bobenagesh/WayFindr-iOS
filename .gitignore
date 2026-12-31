@@ -30,6 +30,8 @@ Carthage/Build/
 *.mobileprovision
 *.mobiledevicepairing
 Secrets.plist
+Secrets.xcconfig
+*.secrets.xcconfig
 GoogleService-Info.plist
 .gemini/
 gha-creds-*.json

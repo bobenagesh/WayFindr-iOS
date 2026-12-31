@@ -47,6 +47,10 @@ public final class TFTDisplayEngine: @unchecked Sendable {
     private var displayedRPM: Double = 0.0
     private var mapZoomScale: Double = 1.0
     private let himalayanMarkerImage: CGImage?
+    private let tileFetcher = CellularTileFetcher()
+    private let mapKitProvider = MapKitDashSnapshotProvider()
+    private var lastMapStatsLogAt: CFAbsoluteTime = 0
+    private var lastFrameDrawnTiles: Int = 0
     #if DEBUG
     /// Debug-only isolation toggle: fills 526x300 with solid Red -> Green -> Blue (1 s each) to isolate RTP transport from UI rendering.
     public var debugRGBTestPatternEnabled: Bool = false
@@ -120,6 +124,12 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         renderQueue.async { [weak self] in
             self?.mapZoomScale = 1.0
         }
+    }
+
+    /// Cancels all in-flight cellular tile fetches and MapKit snapshotters when leaving Navigation.
+    public func exitNavigationToMenu() {
+        tileFetcher.cancelAll()
+        mapKitProvider.cancelAll()
     }
 
     public func updateThermalState(_ state: ProcessInfo.ThermalState) {
@@ -479,13 +489,15 @@ public final class TFTDisplayEngine: @unchecked Sendable {
                 routeColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1)
             }
         }
+        // 1. Solid mapBg fill (bottom layer)
         ctx.setFillColor(mapBg.cgColor)
         ctx.fill(fullRect)
 
-        // Live heading-up GPS map grid + real route polyline projection (updates on every CLLocation fix)
+        // 2. Fallback 100 m world-anchored grid + 3. Active heading-up basemap layer + 4. Route polyline
         ctx.saveGState()
-        let anchor = CGPoint(x: fullRect.midX, y: 206)
+        let anchor = CGPoint(x: fullRect.midX, y: 195)
         let metersPerPx = max(0.75, 3.0 / mapZoomScale)
+        var drawnBasemapUnits = 0
 
         if let rider = nav.riderCoordinate {
             let cosLat = cos(rider.latitude * .pi / 180.0)
@@ -493,7 +505,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             let cosH = cos(headingRad)
             let sinH = sin(headingRad)
 
-            // World-anchored 100 m reference grid that scrolls & rotates smoothly with live GPS movement
+            // Layer 2: World-anchored 100 m reference grid (always visible underneath for unloaded tiles / MapKit fallback)
             let gridStepM = 100.0
             let baseNorth = floor((rider.latitude * 111_132.92) / gridStepM) * gridStepM
             let baseEast = floor((rider.longitude * 111_412.84 * cosLat) / gridStepM) * gridStepM
@@ -524,7 +536,36 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             }
             ctx.strokePath()
 
-            // Active live route polyline projected in heading-up coordinates
+            // Layer 3: Active basemap (CARTO / OSM Standard raster tiles via cellular NWConnection, or Apple MapKit snapshot)
+            let basemap = snapshot.dashBasemap
+            if basemap.isRasterTileProvider {
+                drawnBasemapUnits = drawRasterBasemapTiles(
+                    in: ctx,
+                    fullRect: fullRect,
+                    rider: rider,
+                    headingDegrees: nav.headingDegrees,
+                    anchor: anchor,
+                    metersPerPx: metersPerPx,
+                    kind: basemap
+                )
+                // Route prefetch strictly CARTO ONLY (never OSM Standard or MapKit)
+                if basemap.policy.allowsRoutePrefetch && nav.routePolyline.count >= 2 {
+                    let z = MercatorTileMath.bestZoom(latitude: rider.latitude, targetMetersPerPx: metersPerPx, maxZoom: basemap.maxZoom)
+                    tileFetcher.prefetch(coordinates: nav.routePolyline, zoom: z, kind: basemap)
+                }
+            } else if basemap.isMapKit {
+                drawnBasemapUnits = drawMapKitSnapshot(
+                    in: ctx,
+                    fullRect: fullRect,
+                    rider: rider,
+                    headingDegrees: nav.headingDegrees,
+                    anchor: anchor,
+                    metersPerPx: metersPerPx,
+                    kind: basemap
+                )
+            }
+
+            // Layer 4: Active live route polyline projected in heading-up coordinates
             if nav.routePolyline.count >= 2 {
                 let path = CGMutablePath()
                 for (i, pt) in nav.routePolyline.enumerated() {
@@ -617,7 +658,9 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         }
 
         // 3. Switchable Rider Marker (Himalayan 450 PNG sprite or Classic Navigation Arrow)
-        let markerCenterY: CGFloat = 206
+        let markerCenterY: CGFloat = 195
+        lastFrameDrawnTiles = drawnBasemapUnits
+        logMapStatsIfNeeded(kind: snapshot.dashBasemap, drawn: drawnBasemapUnits)
         if snapshot.navigationMarker == .himalayan450, let bikeCG = himalayanMarkerImage {
             let bikeH: CGFloat = 68
             let bikeW: CGFloat = bikeH * (CGFloat(bikeCG.width) / max(1, CGFloat(bikeCG.height)))
@@ -639,7 +682,19 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             ctx.restoreGState()
         }
 
-        // 4. Compact ETA Pill right above the OEM Golden Line (never displays mock defaults when idle)
+        // 4. Un-rotated bottom safe-area attribution text (CARTO, OSM Standard, or Apple Maps legal notice)
+        let showAttr = !snapshot.dashBasemap.isMapKit || snapshot.showMapKitLegalNotice
+        if showAttr {
+            drawText(
+                snapshot.dashBasemap.policy.attributionText,
+                in: CGRect(x: 138, y: fullRect.maxY - 46, width: 250, height: 12),
+                font: MargTypography.uiPoppins(8.5, weight: .medium),
+                color: snapshot.isLightTheme ? UIColor(white: 0.20, alpha: 0.78) : UIColor(white: 0.88, alpha: 0.74),
+                alignment: .center
+            )
+        }
+
+        // 5. Compact ETA Pill right above the OEM Golden Line (never displays mock defaults when idle)
         let etaRect = CGRect(x: 138, y: fullRect.maxY - 32, width: 250, height: 22)
         fillRoundedRect(ctx, rect: etaRect, radius: 11, color: UIColor.black.withAlphaComponent(0.80))
         let footer: String
@@ -670,6 +725,121 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             ctx.addPath(UIBezierPath(roundedRect: alertRect, cornerRadius: 14).cgPath)
             ctx.strokePath()
             drawText("\(prefix) \(hazard.distanceMeters)m • \(hazard.label)", in: alertRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(10.5, weight: .bold), color: fgColor, alignment: .center)
+        }
+    }
+
+    // MARK: 1a. Basemap Tile & MapKit Snapshot Drawing Helpers
+
+    private func drawRasterBasemapTiles(
+        in ctx: CGContext,
+        fullRect: CGRect,
+        rider: MargCoordinate,
+        headingDegrees: Double,
+        anchor: CGPoint,
+        metersPerPx: Double,
+        kind: DashBasemapKind
+    ) -> Int {
+        let zoom = MercatorTileMath.bestZoom(latitude: rider.latitude, targetMetersPerPx: metersPerPx, maxZoom: kind.maxZoom)
+        let tileMpp = MercatorTileMath.metersPerPixel(latitude: rider.latitude, zoom: zoom)
+        let scaleFactor = CGFloat(tileMpp / max(0.25, metersPerPx))
+        let tileDrawSize = CGFloat(BasemapConfig.tilePixelSize) * scaleFactor
+        let frac = MercatorTileMath.fractionalTile(latitude: rider.latitude, longitude: rider.longitude, zoom: zoom)
+        let centerTileX = Int(floor(frac.x))
+        let centerTileY = Int(floor(frac.y))
+        let offsetInTileX = CGFloat(frac.x - floor(frac.x)) * tileDrawSize
+        let offsetInTileY = CGFloat(frac.y - floor(frac.y)) * tileDrawSize
+
+        var drawn = 0
+        ctx.saveGState()
+        ctx.clip(to: fullRect)
+        ctx.translateBy(x: anchor.x, y: anchor.y)
+        // Negative angle in UIKit top-left coords rotates North counter-clockwise by headingDegrees -> heading points UP.
+        ctx.rotate(by: CGFloat(-headingDegrees * .pi / 180.0))
+
+        for dy in -2...2 {
+            for dx in -2...2 {
+                let tx = centerTileX + dx
+                let ty = centerTileY + dy
+                if let img = tileFetcher.tileImage(for: kind, z: zoom, x: tx, y: ty) {
+                    let rx = CGFloat(dx) * tileDrawSize - offsetInTileX
+                    let ry = CGFloat(dy) * tileDrawSize - offsetInTileY
+                    let rect = CGRect(x: rx, y: ry, width: tileDrawSize + 0.5, height: tileDrawSize + 0.5)
+                    ctx.saveGState()
+                    ctx.translateBy(x: 0, y: rect.minY + rect.maxY)
+                    ctx.scaleBy(x: 1, y: -1)
+                    ctx.draw(img, in: rect)
+                    ctx.restoreGState()
+                    drawn += 1
+                }
+            }
+        }
+        ctx.restoreGState()
+        return drawn
+    }
+
+    private func drawMapKitSnapshot(
+        in ctx: CGContext,
+        fullRect: CGRect,
+        rider: MargCoordinate,
+        headingDegrees: Double,
+        anchor: CGPoint,
+        metersPerPx: Double,
+        kind: DashBasemapKind
+    ) -> Int {
+        guard let entry = mapKitProvider.currentSnapshot(
+            for: rider,
+            metersPerPx: metersPerPx,
+            kind: kind,
+            canvasSize: fullRect.size,
+            anchor: anchor
+        ) else {
+            return 0
+        }
+
+        // Offset between rider's live GPS and the cached snapshot center (in snapshot pixels, North-up).
+        let cosLat = cos(rider.latitude * .pi / 180.0)
+        let eastM = (rider.longitude - entry.center.longitude) * 111_412.84 * cosLat
+        let northM = (rider.latitude - entry.center.latitude) * 111_132.92
+        let scale = CGFloat(entry.metersPerPx / max(0.25, metersPerPx))
+        let drawSide = entry.sidePx * scale
+        let shiftX = CGFloat(eastM / max(0.25, metersPerPx))
+        let shiftY = CGFloat(northM / max(0.25, metersPerPx))
+
+        ctx.saveGState()
+        ctx.clip(to: fullRect)
+        ctx.translateBy(x: anchor.x, y: anchor.y)
+        ctx.rotate(by: CGFloat(-headingDegrees * .pi / 180.0))
+
+        // Draw unmodified full square snapshot (preserves Apple's baked-in corner watermark untouched).
+        let rect = CGRect(
+            x: -drawSide / 2.0 - shiftX,
+            y: -drawSide / 2.0 + shiftY,
+            width: drawSide,
+            height: drawSide
+        )
+        ctx.translateBy(x: 0, y: rect.minY + rect.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(entry.image, in: rect)
+        ctx.restoreGState()
+        return 1
+    }
+
+    private func logMapStatsIfNeeded(kind: DashBasemapKind, drawn: Int) {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastMapStatsLogAt >= 1.0 else { return }
+        lastMapStatsLogAt = now
+        if kind.isRasterTileProvider {
+            let s = tileFetcher.snapshotStats()
+            DashAuditLogger.shared.log(
+                "MAP",
+                "provider=\(kind.cacheID) mode=cellular memHit=\(s.memHit) diskHit=\(s.diskHit) revalidated304=\(s.revalidated304) miss=\(s.miss) ok=\(s.ok) fail=\(s.fail) active=\(s.active) queued=\(s.queued) status=\(s.status) lastErr=\(s.lastErr) drawn=\(drawn)"
+            )
+        } else {
+            let s = mapKitProvider.snapshotStats()
+            DashAuditLogger.shared.log(
+                "MAP",
+                "provider=\(kind.cacheID) mode=mapkit memHit=\(drawn) diskHit=0 revalidated304=0 miss=\(drawn == 0 ? 1 : 0) ok=\(s.ok) fail=\(s.fail) active=\(s.active) queued=0 status=0 lastErr=\(s.lastErr) drawn=\(drawn)"
+            )
         }
     }
 

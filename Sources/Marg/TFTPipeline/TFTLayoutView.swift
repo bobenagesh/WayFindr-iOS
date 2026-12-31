@@ -95,6 +95,8 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
     public var isLightTheme: Bool
     public var navigationMarker: MargNavigationMarkerStyle
     public var mapProvider: MargMapProviderOption
+    public var dashBasemap: DashBasemapKind
+    public var showMapKitLegalNotice: Bool
     public var isMenuDrawerOpen: Bool
     public var isIdle: Bool
     public var menuCursorIndex: Int
@@ -132,6 +134,8 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
         isLightTheme: Bool = false,
         navigationMarker: MargNavigationMarkerStyle = .himalayan450,
         mapProvider: MargMapProviderOption = .osm,
+        dashBasemap: DashBasemapKind = .cartoDark,
+        showMapKitLegalNotice: Bool = true,
         isMenuDrawerOpen: Bool = false,
         isIdle: Bool = false,
         menuCursorIndex: Int = 0,
@@ -168,6 +172,8 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
         self.isLightTheme = isLightTheme
         self.navigationMarker = navigationMarker
         self.mapProvider = mapProvider
+        self.dashBasemap = dashBasemap
+        self.showMapKitLegalNotice = showMapKitLegalNotice
         self.isMenuDrawerOpen = isMenuDrawerOpen
         self.isIdle = isIdle
         self.menuCursorIndex = menuCursorIndex

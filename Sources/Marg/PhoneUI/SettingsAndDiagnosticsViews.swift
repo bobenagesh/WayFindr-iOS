@@ -150,22 +150,43 @@ public struct SettingsView: View {
                 // Navigation, Voice & Streaming
                 Section("Navigation & Streaming") {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Map Provider (Phone & TFT)")
+                        Text("Routing Engine (Phone & TFT)")
                             .font(MargTypography.poppins(13, weight: .medium))
-                        Picker("Map Provider", selection: $appearance.mapProvider) {
+                        Picker("Routing Engine", selection: $appearance.mapProvider) {
                             ForEach(MargMapProviderOption.allCases) { provider in
                                 Text(provider.displayTitle).tag(provider)
                             }
                         }
                         .pickerStyle(.segmented)
                     }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("TFT Dash Basemap", selection: $appearance.dashBasemap) {
+                            ForEach(DashBasemapKind.allCases) { kind in
+                                Text(kind.displayTitle).tag(kind)
+                            }
+                        }
+                        Text(
+                            appearance.dashBasemap.isMapKit
+                                ? "Apple MapKit uses system networking: on offline RE_* Wi-Fi without a blank-Router manual IP in iOS Wi-Fi settings, snapshots typically time out and drop back to the 100 m grid."
+                                : "CARTO & OpenStreetMap (tile.openstreetmap.org) load automatically over mobile data via NWConnection while connected to offline RE_* Wi-Fi."
+                        )
+                        .font(MargTypography.poppins(10.5))
+                        .foregroundStyle(.secondary)
+                    }
+
+                    if appearance.dashBasemap.isMapKit {
+                        Toggle("Show Bottom 'Apple Maps' Legal Notice", isOn: $appearance.showMapKitLegalNotice)
+                    }
+
                     Picker("Voice Guidance", selection: $dashboard.voiceMode) {
                         ForEach(VoiceGuidanceMode.allCases) { mode in
                             Text(mode.rawValue).tag(mode)
                         }
                     }
                     Toggle("Continue Streaming When Screen Is Off", isOn: $dashboard.screenOffStreamingEnabled)
-                    LabeledContent("Active Map Engine", value: appearance.mapProvider.displayTitle)
+                    LabeledContent("Active Routing Engine", value: appearance.mapProvider.displayTitle)
+                    LabeledContent("Active TFT Basemap", value: appearance.dashBasemap.displayTitle)
                 }
 
                 // nRF-Style BLE TPMS Scanner & 1-Tap Front/Rear Tire Adder (Zero External Dependencies, Main-Queue Safe)

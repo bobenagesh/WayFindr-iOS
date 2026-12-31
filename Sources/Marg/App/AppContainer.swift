@@ -132,8 +132,13 @@ public final class AppContainer {
     private func wireStage4Sensors() {
         // 1. 5-Way Handlebar Joystick -> JoystickRouter -> Phone/Media/Screens
         tripperConnection.telemetryStore.onJoystickKey = { [weak self] key, rawCode in
-            self?.joystickRouter.handle(key: key, rawCode: rawCode)
-            self?.pushTFTSnapshot()
+            guard let self else { return }
+            let wasMenuOpen = self.joystickRouter.isMenuDrawerOpen
+            self.joystickRouter.handle(key: key, rawCode: rawCode)
+            if !wasMenuOpen && self.joystickRouter.isMenuDrawerOpen {
+                self.tftEngine.exitNavigationToMenu()
+            }
+            self.pushTFTSnapshot()
         }
 
         joystickRouter.isCallVisibleProvider = { [weak self] in
@@ -217,6 +222,9 @@ public final class AppContainer {
                 // Release OEM yellow media strip so native clock/signal/temp stays visible outside Music.
                 self.tripperConnection.releaseOEMMediaBar()
             }
+            if screen != .navigation {
+                self.tftEngine.exitNavigationToMenu()
+            }
             self.pushTFTSnapshot()
         }
 
@@ -267,6 +275,11 @@ public final class AppContainer {
             self?.applyMapProviderSelection(provider)
             self?.pushTFTSnapshot()
             self?.diagnosticsLog.record(category: "Map", message: "Map provider switched to \(provider.displayTitle) (Phone & TFT).")
+        }
+        appearance.onDashBasemapChanged = { [weak self] basemap in
+            self?.tftEngine.exitNavigationToMenu()
+            self?.pushTFTSnapshot()
+            self?.diagnosticsLog.record(category: "Map", message: "TFT Dash basemap switched to \(basemap.displayTitle).")
         }
 
         navigationCoordinator.use12HourClockProvider = { [weak self] in
@@ -349,6 +362,7 @@ public final class AppContainer {
             self.snapshotSyncTask?.cancel()
             self.snapshotSyncTask = nil
             self.joystickRouter.stopInactivityTimer()
+            self.tftEngine.exitNavigationToMenu()
             self.tftEngine.stop()
             self.h264Streamer.stop()
             self.navigationCoordinator.setBackgroundStreamingKeepAlive(false)
@@ -415,6 +429,8 @@ public final class AppContainer {
             isLightTheme: appearance.tftMapTheme.resolvedIsLight(),
             navigationMarker: appearance.navigationMarker,
             mapProvider: appearance.mapProvider,
+            dashBasemap: appearance.dashBasemap,
+            showMapKitLegalNotice: appearance.showMapKitLegalNotice,
             isMenuDrawerOpen: joystickRouter.isMenuDrawerOpen,
             isIdle: joystickRouter.isIdle,
             menuCursorIndex: joystickRouter.menuCursorIndex,
