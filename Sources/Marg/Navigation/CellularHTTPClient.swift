@@ -369,10 +369,13 @@ private final class CellularHTTPFetch: @unchecked Sendable {
             requestLines.append("Content-Length: \(body.count)")
         }
 
-        var requestData = Data((requestLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
-        if let body, !body.isEmpty {
-            requestData.append(body)
-        }
+        let requestData: Data = {
+            var data = Data((requestLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+            if let body, !body.isEmpty {
+                data.append(body)
+            }
+            return data
+        }()
 
         let work = DispatchWorkItem { [weak self] in
             self?.finish(.failure(.timeout))
