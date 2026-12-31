@@ -14,9 +14,16 @@ public final class TelemetryCSVLogger {
         let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
 
         let nameFormatter = DateFormatter()
+        nameFormatter.locale = Locale(identifier: "en_US_POSIX")
         nameFormatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        let fileName = "Himalayan450_Ride_\(nameFormatter.string(from: Date())).csv"
-        self.fileURL = docsDir.appendingPathComponent(fileName)
+        let shortID = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(6)).lowercased()
+        self.fileURL = DashAuditLogger.uniqueFileURL(
+            in: docsDir,
+            prefix: "Himalayan450_Ride",
+            ext: "csv",
+            timestamp: nameFormatter.string(from: Date()),
+            shortID: shortID
+        )
 
         let header = [
             "timestamp_iso", "elapsed_sec", "rpm", "speed_kmh", "gear",

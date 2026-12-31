@@ -78,6 +78,8 @@ public final class AppContainer {
     public var currentNavigationSnapshot = TFTNavigationSnapshot()
 
     public init() {
+        // Always-on, non-overwriting ride audit logger (Debug + Release).
+        DashAuditLogger.shared.startSession()
         tripperConnection.attach(
             dashboard: dashboard,
             vehicleStore: vehicleStore,

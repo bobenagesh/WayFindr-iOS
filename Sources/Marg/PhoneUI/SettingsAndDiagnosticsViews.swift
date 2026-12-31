@@ -585,6 +585,26 @@ public struct DiagnosticsView: View {
                     LabeledContent("Last 5-Way Joystick", value: dashboard.lastJoystickLabel)
                 }
 
+                Section("Ride Logs (Documents/RideLogs)") {
+                    NavigationLink {
+                        RideLogsListView()
+                    } label: {
+                        HStack {
+                            Label("Saved Ride Audit Logs", systemImage: "doc.text.magnifyingglass")
+                                .font(MargTypography.poppins(14, weight: .semibold))
+                            Spacer()
+                            if DashAuditLogger.shared.isPausedLowStorage {
+                                Text("LOW DISK")
+                                    .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(MargPalette.criticalRed, in: Capsule())
+                            }
+                        }
+                    }
+                }
+
                 Section("Sanitized Live Logs") {
                     if logStore.entries.isEmpty {
                         Text("No diagnostic logs yet.")
@@ -662,5 +682,103 @@ public struct ConnectionDetailsSheet: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - 4. Saved Ride Logs Browser (Share / Export + Manual User-Confirmed Delete Only)
+
+public struct RideLogsListView: View {
+    @State private var logs: [RideLogFile] = []
+    @State private var pendingDeleteLog: RideLogFile?
+
+    public init() {}
+
+    public var body: some View {
+        List {
+            if DashAuditLogger.shared.isPausedLowStorage {
+                Section {
+                    Label(
+                        "Ride logging paused: free storage is below 200 MB. Free space on iPhone to resume writing.",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(MargTypography.poppins(12.5, weight: .semibold))
+                    .foregroundStyle(MargPalette.criticalRed)
+                }
+            }
+
+            Section("Saved Ride Logs (Non-Overwriting)") {
+                if logs.isEmpty {
+                    Text("No saved ride logs yet.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(logs) { item in
+                        let isActive = (item.name == DashAuditLogger.shared.activeLogName)
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(item.name)
+                                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                        .lineLimit(1)
+                                    if isActive {
+                                        Text("ACTIVE")
+                                            .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(MargPalette.streamingGreen, in: Capsule())
+                                    }
+                                }
+                                Text("\(item.modifiedAt.formatted(date: .abbreviated, time: .shortened)) • \(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))")
+                                    .font(MargTypography.poppins(11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let shareURL = DashAuditLogger.shared.makeShareSnapshotURL(for: item.url) {
+                                ShareLink(item: shareURL) {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(MargPalette.actionBlue)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if !isActive {
+                                Button(role: .destructive) {
+                                    pendingDeleteLog = item
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(MargPalette.criticalRed)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Ride Logs")
+        .onAppear { reloadLogs() }
+        .refreshable { reloadLogs() }
+        .alert("Delete Ride Log?", isPresented: Binding(
+            get: { pendingDeleteLog != nil },
+            set: { if !$0 { pendingDeleteLog = nil } }
+        )) {
+            Button("Delete", role: .destructive) {
+                if let target = pendingDeleteLog {
+                    _ = DashAuditLogger.shared.deleteRideLog(at: target.url)
+                    pendingDeleteLog = nil
+                    reloadLogs()
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingDeleteLog = nil }
+        } message: {
+            Text(pendingDeleteLog?.name ?? "")
+        }
+    }
+
+    private func reloadLogs() {
+        DashAuditLogger.shared.flush()
+        logs = DashAuditLogger.shared.listRideLogs()
     }
 }
