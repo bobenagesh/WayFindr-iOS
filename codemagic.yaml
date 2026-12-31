@@ -79,9 +79,13 @@ workflows:
           xcodegen generate --spec project.yml
           grep -q "NSLocationWhenInUseUsageDescription" Resources/Info.plist
           echo "Verified Resources/Info.plist preserved intact after xcodegen."
-      - name: Build Marg-unsigned.ipa (Real iPhone / Sideload)
+      - name: Build Saarathi IPA (Real iPhone / Sideload)
         script: |
           set -euo pipefail
+          APP_VERSION="$(python3 -c 'import re; m = re.search(r"MARKETING_VERSION:\s*\"([^\"]+)\"", open("project.yml").read()); print(m.group(1) if m else "2.0.0")')"
+          IPA_NAME="Saarathi ${APP_VERSION}.ipa"
+          echo "Packaging artifact: build/${IPA_NAME}"
+
           if [ "$INCLUDE_CARPLAY_ENTITLEMENT" = "true" ]; then
             ENTITLEMENTS_PATH="Resources/Marg-AppStore.entitlements"
           else
@@ -106,11 +110,11 @@ workflows:
           test -s "$APP_PATH/Marg" || { echo "Error: Compiled executable $APP_PATH/Marg is missing!"; exit 1; }
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
-          (cd build/ipa && zip -qry "../Marg-unsigned.ipa" Payload)
-          ls -lh build/Marg-unsigned.ipa
+          (cd build/ipa && zip -qry "../${IPA_NAME}" Payload)
+          ls -lh "build/${IPA_NAME}"
 
           python3 scripts/verify-ipa-integrity.py \
-            --ipa build/Marg-unsigned.ipa \
+            --ipa "build/${IPA_NAME}" \
             --apps-json apps.json \
             --entitlements "$ENTITLEMENTS_PATH" \
             --repo-root .
@@ -142,5 +146,5 @@ workflows:
           (cd build/simulator-bundle && zip -qry "../Marg-simulator.app.zip" Marg.app)
           ls -lh build/Marg-simulator.app.zip
     artifacts:
-      - build/Marg-unsigned.ipa
+      - "build/Saarathi *.ipa"
       - build/Marg-simulator.app.zip
