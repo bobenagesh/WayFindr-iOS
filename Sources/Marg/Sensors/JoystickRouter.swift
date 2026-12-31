@@ -18,6 +18,7 @@ import Foundation
 public final class JoystickRouter: ObservableObject {
     @Published public var activeScreen: TripperDashScreen = .navigation
     @Published public var isMenuDrawerOpen: Bool = false
+    @Published public var isIdle: Bool = false
     @Published public var menuCursorIndex: Int = 0
     @Published public var phoneSubTab: MargPhoneSubTab = .incoming
     @Published public var phoneListCursor: Int = 0
@@ -25,6 +26,9 @@ public final class JoystickRouter: ObservableObject {
     @Published public private(set) var lastActionSummary: String = "Ready"
 
     public var isCallVisibleProvider: (() -> Bool)?
+    public var isNavigatingProvider: (() -> Bool)?
+    public var idleTimeoutSeconds: TimeInterval = 30.0
+    public var onIdleStateChanged: ((Bool) -> Void)?
     public var onAnswerCall: (() -> Void)?
     public var onRejectOrEndCall: (() -> Void)?
     public var onPhoneCallBack: ((MargPhoneSubTab, Int) -> Void)?
@@ -39,10 +43,43 @@ public final class JoystickRouter: ObservableObject {
     public var onRecenterMap: (() -> Void)?
     public var onScreenChanged: ((TripperDashScreen) -> Void)?
 
+    private var inactivityTask: Task<Void, Never>?
+
     public init() {}
+
+    public func resetInactivityTimer() {
+        inactivityTask?.cancel()
+        let timeoutNs = UInt64(max(1.0, idleTimeoutSeconds) * 1_000_000_000)
+        inactivityTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: timeoutNs)
+            guard !Task.isCancelled, let self else { return }
+            if self.isNavigatingProvider?() != true && !self.isIdle {
+                self.isIdle = true
+                self.isMenuDrawerOpen = false
+                self.lastActionSummary = "Dash Idle Clock"
+                self.onIdleStateChanged?(true)
+            }
+        }
+    }
+
+    public func stopInactivityTimer() {
+        inactivityTask?.cancel()
+        inactivityTask = nil
+    }
 
     public func handle(key: FiveWayJoystickKey, rawCode: UInt8 = 0) {
         let callVisible = isCallVisibleProvider?() ?? false
+
+        // 0. Wake from Idle Clock: consume the wake press cleanly without triggering an accidental action
+        //    (unless an incoming call requires immediate answer/reject).
+        if isIdle && !callVisible {
+            isIdle = false
+            resetInactivityTimer()
+            lastActionSummary = "Wake from Idle"
+            onIdleStateChanged?(false)
+            return
+        }
+        resetInactivityTimer()
 
         // 1. Incoming / Active Call Priority: Up = Answer, Down = Reject / End
         if callVisible {
@@ -132,8 +169,8 @@ public final class JoystickRouter: ObservableObject {
                 lastActionSummary = "Nav: Recenter"
                 onRecenterMap?()
             case .centerTap:
-                lastActionSummary = "Nav: Play / Pause"
-                onTogglePlayPause?()
+                lastActionSummary = "Nav: Recenter"
+                onRecenterMap?()
             default:
                 break
             }

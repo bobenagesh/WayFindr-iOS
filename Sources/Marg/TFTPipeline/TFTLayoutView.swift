@@ -56,9 +56,12 @@ public struct TFTNavigationSnapshot: Equatable, Sendable {
     public var remainingDistanceKm: Double = 42.6
     public var etaText: String = "17:45"
     public var durationRemainingMin: Int = 52
-    public var gpsAccuracyMeters: Double? = 4.0
+    public var gpsAccuracyMeters: Double? = nil
     public var isOffRoute: Bool = false
     public var activeRoadAlert: TFTRoadHazardAlert? = nil
+    public var riderCoordinate: MargCoordinate? = nil
+    public var headingDegrees: Double = 0.0
+    public var routePolyline: [MargCoordinate] = []
 
     public init() {}
 }
@@ -93,6 +96,7 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
     public var navigationMarker: MargNavigationMarkerStyle
     public var mapProvider: MargMapProviderOption
     public var isMenuDrawerOpen: Bool
+    public var isIdle: Bool
     public var menuCursorIndex: Int
     public var showTPMSInBar: Bool
     public var volumePercent: Int
@@ -129,6 +133,7 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
         navigationMarker: MargNavigationMarkerStyle = .himalayan450,
         mapProvider: MargMapProviderOption = .osm,
         isMenuDrawerOpen: Bool = false,
+        isIdle: Bool = false,
         menuCursorIndex: Int = 0,
         showTPMSInBar: Bool = false,
         volumePercent: Int = 70,
@@ -164,6 +169,7 @@ public struct TFTRenderSnapshot: @unchecked Sendable {
         self.navigationMarker = navigationMarker
         self.mapProvider = mapProvider
         self.isMenuDrawerOpen = isMenuDrawerOpen
+        self.isIdle = isIdle
         self.menuCursorIndex = menuCursorIndex
         self.showTPMSInBar = showTPMSInBar
         self.volumePercent = volumePercent

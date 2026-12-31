@@ -139,6 +139,13 @@ public final class AppContainer {
         joystickRouter.isCallVisibleProvider = { [weak self] in
             self?.phoneMedia.callStatus.isVisible ?? false
         }
+        joystickRouter.isNavigatingProvider = { [weak self] in
+            self?.dashboard.isNavigating ?? false
+        }
+        joystickRouter.onIdleStateChanged = { [weak self] isIdle in
+            self?.diagnosticsLog.record(category: "Dash", message: isIdle ? "Dash entered Idle Clock." : "Dash woke from Idle Clock.")
+            self?.pushTFTSnapshot()
+        }
         joystickRouter.onAnswerCall = { [weak self] in
             self?.phoneMedia.answerIncomingCall()
             self?.diagnosticsLog.record(category: "Call", message: "Joystick UP: Answer incoming call.")
@@ -180,6 +187,18 @@ public final class AppContainer {
                 self.dashboard.voiceMode = modes[(idx + 1) % modes.count]
                 self.diagnosticsLog.record(category: "Voice", message: "Voice guidance -> \(self.dashboard.voiceMode.rawValue).")
             }
+        }
+        joystickRouter.onZoomIn = { [weak self] in
+            self?.tftEngine.adjustMapZoom(delta: 1)
+            self?.diagnosticsLog.record(category: "Nav", message: "Joystick UP: Map zoom in.")
+        }
+        joystickRouter.onZoomOut = { [weak self] in
+            self?.tftEngine.adjustMapZoom(delta: -1)
+            self?.diagnosticsLog.record(category: "Nav", message: "Joystick DOWN: Map zoom out.")
+        }
+        joystickRouter.onRecenterMap = { [weak self] in
+            self?.tftEngine.recenterMap()
+            self?.diagnosticsLog.record(category: "Nav", message: "Joystick: Recenter map.")
         }
         joystickRouter.onScreenChanged = { [weak self] screen in
             self?.diagnosticsLog.record(category: "Dash", message: "5-way joystick switched screen to \(screen.rawValue).")
@@ -284,6 +303,7 @@ public final class AppContainer {
         tripperConnection.onReadyForH264Stream = { [weak self] ssid in
             guard let self else { return }
             self.navigationCoordinator.setBackgroundStreamingKeepAlive(true)
+            self.joystickRouter.resetInactivityTimer()
             self.tftEngine.updateThermalState(self.thermalMonitor.thermalState)
             self.pushTFTSnapshot()
             self.h264Streamer.start(dashIPv4: K1GConstants.dashIPv4, videoPort: K1GConstants.videoPort)
@@ -299,6 +319,7 @@ public final class AppContainer {
             guard let self else { return }
             self.snapshotSyncTask?.cancel()
             self.snapshotSyncTask = nil
+            self.joystickRouter.stopInactivityTimer()
             self.tftEngine.stop()
             self.h264Streamer.stop()
             self.navigationCoordinator.setBackgroundStreamingKeepAlive(false)
@@ -366,6 +387,7 @@ public final class AppContainer {
             navigationMarker: appearance.navigationMarker,
             mapProvider: appearance.mapProvider,
             isMenuDrawerOpen: joystickRouter.isMenuDrawerOpen,
+            isIdle: joystickRouter.isIdle,
             menuCursorIndex: joystickRouter.menuCursorIndex,
             showTPMSInBar: joystickRouter.showTPMSInBar,
             volumePercent: phoneMedia.volumePercent,

@@ -41,6 +41,7 @@ public final class DashTelemetryStore: ObservableObject {
     /// Fired immediately on EVERY `09 00` byte so the socket echoes `06 80 <code>` ACK.
     public var onRequireButtonAck: ((UInt8) -> Void)?
 
+    private var lastAnyButtonTime: Date = .distantPast
     private var lastButtonTimeByCode: [UInt8: Date] = [:]
 
     public init() {}
@@ -48,6 +49,7 @@ public final class DashTelemetryStore: ObservableObject {
     public func resetSessionCounters() {
         rxPacketCount = 0
         lastRxTimestamp = .distantPast
+        lastAnyButtonTime = .distantPast
         lastButtonTimeByCode.removeAll()
     }
 
@@ -117,9 +119,14 @@ public final class DashTelemetryStore: ObservableObject {
 
     private func handleDebouncedButtonCode(_ code: UInt8) {
         let now = Date()
+        // Global cross-axis cooldown prevents thumbstick diagonal bounce from double-firing.
+        if now.timeIntervalSince(lastAnyButtonTime) < 0.18 {
+            return
+        }
         if let prev = lastButtonTimeByCode[code], now.timeIntervalSince(prev) < K1GConstants.buttonDebounceSec {
             return
         }
+        lastAnyButtonTime = now
         lastButtonTimeByCode[code] = now
 
         let mapped: (FiveWayJoystickKey, String)
@@ -131,7 +138,9 @@ public final class DashTelemetryStore: ObservableObject {
         case 0x05, 0x18: mapped = (.centerTap, "09 00 \(String(format: "%02X", code)) (CENTER)")
         case 0x08, 0x12, 0x20: mapped = (.homeButton, "09 00 \(String(format: "%02X", code)) (LHS HOME)")
         default:
-            lastJoystickLabel = String(format: "09 00 %02X (RAW)", code)
+            let rawHex = String(format: "09 00 %02X (UNMAPPED)", code)
+            lastJoystickLabel = rawHex
+            MargSanitizedLogger.warning("[Joystick] \(rawHex)")
             return
         }
 

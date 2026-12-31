@@ -38,9 +38,10 @@ public final class TFTDisplayEngine: @unchecked Sendable {
     private var pixelBufferPool: CVPixelBufferPool?
     private var timer: DispatchSourceTimer?
     private var isRunning: Bool = false
-    private var currentFPS: Int = 15
+    private var currentFPS: Int = 8
     private var frameTick: Int = 0
     private var displayedRPM: Double = 0.0
+    private var mapZoomScale: Double = 1.0
     private let himalayanMarkerImage: CGImage?
 
     private let snapshotLock = NSLock()
@@ -99,13 +100,27 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         snapshotLock.unlock()
     }
 
+    public func adjustMapZoom(delta: Int) {
+        renderQueue.async { [weak self] in
+            guard let self else { return }
+            let factor = delta > 0 ? 1.35 : (1.0 / 1.35)
+            self.mapZoomScale = min(max(self.mapZoomScale * factor, 0.35), 4.0)
+        }
+    }
+
+    public func recenterMap() {
+        renderQueue.async { [weak self] in
+            self?.mapZoomScale = 1.0
+        }
+    }
+
     public func updateThermalState(_ state: ProcessInfo.ThermalState) {
         let nextFPS: Int
         switch state {
-        case .nominal: nextFPS = 15
-        case .fair: nextFPS = 10
-        case .serious, .critical: nextFPS = 6
-        @unknown default: nextFPS = 10
+        case .nominal: nextFPS = 8
+        case .fair: nextFPS = 6
+        case .serious, .critical: nextFPS = 4
+        @unknown default: nextFPS = 6
         }
         renderQueue.async { [weak self] in
             guard let self, self.currentFPS != nextFPS else { return }
@@ -258,16 +273,14 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             height: safeDiameter
         )
 
-        if snapshot.isMenuDrawerOpen {
+        if snapshot.isIdle && !snapshot.navigation.isNavigating {
+            drawIdleWallpaperScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
+        } else if snapshot.isMenuDrawerOpen {
             drawMenuDrawerScreen(in: ctx, fullRect: fullRect, snapshot: snapshot, palette: palette)
         } else {
             switch snapshot.activeScreen {
             case .navigation:
-                if snapshot.navigation.isNavigating {
-                    drawNavigationScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
-                } else {
-                    drawIdleWallpaperScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
-                }
+                drawNavigationScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
             case .music:
                 drawMusicScreen(in: ctx, fullRect: fullRect, circle: circleRect, snapshot: snapshot, palette: palette)
             case .phone:
@@ -408,38 +421,99 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         ctx.setFillColor(mapBg.cgColor)
         ctx.fill(fullRect)
 
-        // Secondary road network lines across full 526x300 upper dome
+        // Live heading-up GPS map grid + real route polyline projection (updates on every CLLocation fix)
         ctx.saveGState()
-        ctx.setStrokeColor(roadColor.cgColor)
-        ctx.setLineCap(.round)
-        ctx.setLineWidth(10)
-        ctx.move(to: CGPoint(x: 28, y: 280)); ctx.addLine(to: CGPoint(x: 185, y: 178)); ctx.addLine(to: CGPoint(x: 350, y: 160)); ctx.addLine(to: CGPoint(x: 505, y: 220))
-        ctx.strokePath()
-        ctx.setLineWidth(7)
-        ctx.move(to: CGPoint(x: 74, y: 62)); ctx.addLine(to: CGPoint(x: 214, y: 132)); ctx.addLine(to: CGPoint(x: 263, y: 298))
-        ctx.move(to: CGPoint(x: 458, y: 46)); ctx.addLine(to: CGPoint(x: 332, y: 144)); ctx.addLine(to: CGPoint(x: 392, y: 296))
-        ctx.strokePath()
+        let anchor = CGPoint(x: fullRect.midX, y: 206)
+        let metersPerPx = max(0.75, 3.0 / mapZoomScale)
 
-        // Active glowing route polyline leading into next turn direction
-        let turnOffsetX: CGFloat
-        switch nav.maneuverDirection {
-        case .left, .slightLeft, .sharpLeft: turnOffsetX = -110
-        case .right, .slightRight, .sharpRight: turnOffsetX = 110
-        default: turnOffsetX = 0
+        if let rider = nav.riderCoordinate {
+            let cosLat = cos(rider.latitude * .pi / 180.0)
+            let headingRad = -nav.headingDegrees * .pi / 180.0
+            let cosH = cos(headingRad)
+            let sinH = sin(headingRad)
+
+            func project(_ coord: MargCoordinate) -> CGPoint {
+                let eastM = (coord.longitude - rider.longitude) * 111_412.84 * cosLat
+                let northM = (coord.latitude - rider.latitude) * 111_132.92
+                let rx = eastM * cosH - northM * sinH
+                let ry = eastM * sinH + northM * cosH
+                return CGPoint(
+                    x: anchor.x + CGFloat(rx / metersPerPx),
+                    y: anchor.y - CGFloat(ry / metersPerPx)
+                )
+            }
+
+            // World-anchored 100 m reference grid that scrolls smoothly with GPS movement
+            let gridStepM = 100.0
+            let baseNorth = floor((rider.latitude * 111_132.92) / gridStepM) * gridStepM
+            let baseEast = floor((rider.longitude * 111_412.84 * cosLat) / gridStepM) * gridStepM
+            ctx.setStrokeColor(roadColor.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(1.5)
+            for k in -6...6 {
+                let eOff = baseEast + Double(k) * gridStepM - rider.longitude * 111_412.84 * cosLat
+                let nOff = baseNorth + Double(k) * gridStepM - rider.latitude * 111_132.92
+                let p1 = CGPoint(
+                    x: anchor.x + CGFloat((eOff * cosH - (-600.0) * sinH) / metersPerPx),
+                    y: anchor.y - CGFloat((eOff * sinH + (-600.0) * cosH) / metersPerPx)
+                )
+                let p2 = CGPoint(
+                    x: anchor.x + CGFloat((eOff * cosH - 600.0 * sinH) / metersPerPx),
+                    y: anchor.y - CGFloat((eOff * sinH + 600.0 * cosH) / metersPerPx)
+                )
+                ctx.move(to: p1); ctx.addLine(to: p2)
+
+                let q1 = CGPoint(
+                    x: anchor.x + CGFloat(((-600.0) * cosH - nOff * sinH) / metersPerPx),
+                    y: anchor.y - CGFloat(((-600.0) * sinH + nOff * cosH) / metersPerPx)
+                )
+                let q2 = CGPoint(
+                    x: anchor.x + CGFloat((600.0 * cosH - nOff * sinH) / metersPerPx),
+                    y: anchor.y - CGFloat((600.0 * sinH + nOff * cosH) / metersPerPx)
+                )
+                ctx.move(to: q1); ctx.addLine(to: q2)
+            }
+            ctx.strokePath()
+
+            // Active live route polyline projected in heading-up coordinates
+            if nav.routePolyline.count >= 2 {
+                let path = CGMutablePath()
+                for (i, pt) in nav.routePolyline.enumerated() {
+                    let p = project(pt)
+                    if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+                }
+                ctx.setLineJoin(.round)
+                ctx.setLineCap(.round)
+                ctx.setStrokeColor(routeColor.withAlphaComponent(0.28).cgColor)
+                ctx.setLineWidth(14)
+                ctx.addPath(path)
+                ctx.strokePath()
+                ctx.setStrokeColor(routeColor.cgColor)
+                ctx.setLineWidth(6.5)
+                ctx.addPath(path)
+                ctx.strokePath()
+            }
+        } else {
+            // Pre-GPS-fix fallback schematic
+            let turnOffsetX: CGFloat
+            switch nav.maneuverDirection {
+            case .left, .slightLeft, .sharpLeft: turnOffsetX = -110
+            case .right, .slightRight, .sharpRight: turnOffsetX = 110
+            default: turnOffsetX = 0
+            }
+            ctx.setStrokeColor(routeColor.withAlphaComponent(0.28).cgColor)
+            ctx.setLineWidth(14)
+            ctx.setLineJoin(.round)
+            ctx.move(to: CGPoint(x: 263, y: 296))
+            ctx.addLine(to: CGPoint(x: 263, y: 152))
+            ctx.addLine(to: CGPoint(x: 263 + turnOffsetX, y: 82))
+            ctx.strokePath()
+            ctx.setStrokeColor(routeColor.cgColor)
+            ctx.setLineWidth(6.5)
+            ctx.move(to: CGPoint(x: 263, y: 296))
+            ctx.addLine(to: CGPoint(x: 263, y: 152))
+            ctx.addLine(to: CGPoint(x: 263 + turnOffsetX, y: 82))
+            ctx.strokePath()
         }
-        ctx.setStrokeColor(routeColor.withAlphaComponent(0.28).cgColor)
-        ctx.setLineWidth(14)
-        ctx.setLineJoin(.round)
-        ctx.move(to: CGPoint(x: 263, y: 296))
-        ctx.addLine(to: CGPoint(x: 263, y: 152))
-        ctx.addLine(to: CGPoint(x: 263 + turnOffsetX, y: 82))
-        ctx.strokePath()
-        ctx.setStrokeColor(routeColor.cgColor)
-        ctx.setLineWidth(6.5)
-        ctx.move(to: CGPoint(x: 263, y: 296))
-        ctx.addLine(to: CGPoint(x: 263, y: 152))
-        ctx.addLine(to: CGPoint(x: 263 + turnOffsetX, y: 82))
-        ctx.strokePath()
         ctx.restoreGState()
 
         // 2. Compact Top Turn Card + OSM Speed Limit Sign + Map Provider Badge (Cleanly Cleared Below RPM Arch)

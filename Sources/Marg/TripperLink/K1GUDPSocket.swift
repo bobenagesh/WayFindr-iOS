@@ -64,6 +64,13 @@ public final class K1GUDPSocket: @unchecked Sendable {
         _ = setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
         _ = setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
 
+        // Pin control socket to Wi-Fi (en0) so iOS never routes 192.168.1.1 over Cellular (pdp_ip0).
+        var ifIndex = if_nametoindex("en0")
+        if ifIndex > 0 {
+            _ = setsockopt(sock, IPPROTO_IP, IP_BOUND_IF, &ifIndex, socklen_t(MemoryLayout<UInt32>.size))
+        }
+        MargSanitizedLogger.info("[UDP] Control :\(rxPort)->:\(txPort) bound=\(ifIndex > 0 ? "en0(\(ifIndex))" : "UNBOUND")")
+
         let flags = fcntl(sock, F_GETFL, 0)
         if flags >= 0 {
             _ = fcntl(sock, F_SETFL, flags | O_NONBLOCK)

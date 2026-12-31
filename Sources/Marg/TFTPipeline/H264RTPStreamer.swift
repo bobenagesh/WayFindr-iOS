@@ -54,7 +54,7 @@ public final class H264RTPStreamer: @unchecked Sendable {
 
     private let width: Int32 = Int32(K1GConstants.videoWidth)
     private let height: Int32 = Int32(K1GConstants.videoHeight)
-    private let averageBitRate: Int = 900_000
+    private let averageBitRate: Int = K1GConstants.defaultBitrateBps // 384 kbps K1G decoder envelope
     private let rtpMTU: Int = 1200
     private let rtpPayloadType: UInt8 = 96
     private let rtpSSRC: UInt32 = 0x53415241 // "SARA"
@@ -425,6 +425,13 @@ public final class H264RTPStreamer: @unchecked Sendable {
 
         var nosig: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, socklen_t(MemoryLayout<Int32>.size))
+
+        // Pin RTP video socket to Wi-Fi (en0) so iOS never routes 192.168.1.1:5000 over Cellular.
+        var ifIndex = if_nametoindex("en0")
+        if ifIndex > 0 {
+            _ = setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &ifIndex, socklen_t(MemoryLayout<UInt32>.size))
+        }
+        MargSanitizedLogger.info("[UDP] RTP :\(port) bound=\(ifIndex > 0 ? "en0(\(ifIndex))" : "UNBOUND")")
 
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)

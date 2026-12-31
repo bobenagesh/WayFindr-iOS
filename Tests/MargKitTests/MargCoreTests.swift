@@ -166,4 +166,38 @@ final class MargCoreTests: XCTestCase {
     func testSanitizedCoordinateRedaction() {
         XCTAssertEqual(MargSanitizedLogger.redactCoordinate(lat: 18.754612, lon: 73.406299), "18.75,73.41")
     }
+
+    // MARK: - 6. JoystickRouter Scoping & Idle Wake-Press Absorption
+
+    @MainActor
+    func testNavigationCenterPressNeverTriggersMusic() {
+        let router = JoystickRouter()
+        router.activeScreen = .navigation
+        var playPauseCount = 0
+        var recenterCount = 0
+        router.onTogglePlayPause = { playPauseCount += 1 }
+        router.onRecenterMap = { recenterCount += 1 }
+
+        router.handle(key: .centerTap)
+        XCTAssertEqual(playPauseCount, 0)
+        XCTAssertEqual(recenterCount, 1)
+    }
+
+    @MainActor
+    func testIdleWakePressConsumedWithoutAccidentalAction() {
+        let router = JoystickRouter()
+        router.activeScreen = .music
+        router.isIdle = true
+        var playPauseCount = 0
+        router.onTogglePlayPause = { playPauseCount += 1 }
+
+        // First press wakes from Idle Clock without triggering Play/Pause
+        router.handle(key: .centerTap)
+        XCTAssertFalse(router.isIdle)
+        XCTAssertEqual(playPauseCount, 0)
+
+        // Second press executes normal Music Play/Pause
+        router.handle(key: .centerTap)
+        XCTAssertEqual(playPauseCount, 1)
+    }
 }

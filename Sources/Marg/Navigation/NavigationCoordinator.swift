@@ -408,7 +408,10 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
             altitudeMeters: location.altitude
         )
 
-        guard isNavigating else { return }
+        guard isNavigating else {
+            refreshNavigationSnapshot()
+            return
+        }
 
         // Accumulate live ride distance & track
         if let prev = lastRecordedLocation {
@@ -460,6 +463,13 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
         snap.isNavigating = isNavigating
         snap.isOffRoute = isOffRoute
         snap.gpsAccuracyMeters = dashboard?.gpsAccuracyMeters
+        if let loc = currentLocation {
+            snap.riderCoordinate = MargCoordinate(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude)
+            if loc.course >= 0 {
+                snap.headingDegrees = loc.course
+            }
+        }
+        snap.routePolyline = activeRoute?.polyline ?? []
 
         if let route = activeRoute {
             let idx = min(activeStepIndex, max(0, route.steps.count - 1))
