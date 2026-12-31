@@ -8,6 +8,7 @@ public final class TelemetryCSVLogger {
 
     private var buffer: [String] = []
     private let flushThreshold = 20 // Flush every ~2 seconds at 10 Hz
+    private var isClosed = false
 
     public init() throws {
         let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -66,8 +67,15 @@ public final class TelemetryCSVLogger {
         }
     }
 
+    deinit {
+        if !isClosed {
+            flush()
+            try? fileHandle.close()
+        }
+    }
+
     public func flush() {
-        guard !buffer.isEmpty else { return }
+        guard !isClosed, !buffer.isEmpty else { return }
         let chunk = buffer.joined()
         buffer.removeAll(keepingCapacity: true)
         if let bytes = chunk.data(using: .utf8) {
@@ -76,8 +84,11 @@ public final class TelemetryCSVLogger {
     }
 
     public func finish() -> URL {
-        flush()
-        try? fileHandle.close()
+        if !isClosed {
+            flush()
+            try? fileHandle.close()
+            isClosed = true
+        }
         return fileURL
     }
 }

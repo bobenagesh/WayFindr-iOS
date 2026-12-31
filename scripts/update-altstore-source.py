@@ -36,7 +36,7 @@ def main() -> int:
         "buildVersion": args.version,
         "date": release_date,
         "localizedDescription": args.notes.strip()
-        or f"WayFindr iOS {args.version} verified unsigned release (SHA-256: {args.sha256[:12]}...).",
+        or f"Marg (Saarathi) iOS {args.version} verified unsigned release (SHA-256: {args.sha256[:12]}...).",
         "downloadURL": args.download_url,
         "size": args.size,
         "sha256": args.sha256.lower(),

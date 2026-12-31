@@ -52,6 +52,8 @@ public final class OBDManager: NSObject, ObservableObject {
     private var timeoutTask: Task<Void, Never>?
     private var pollingTask: Task<Void, Never>?
     private var isPausedForDiagnostics = false
+    private var isCommandInFlight = false
+    private var commandWaiters: [CheckedContinuation<Void, Never>] = []
 
     // Performance trackers
     public let leanTracker = MotionLeanTracker()
@@ -124,8 +126,32 @@ public final class OBDManager: NSObject, ObservableObject {
 
     // MARK: - Sequential Command Queue (Strictly Routed Through Read-Only OBDCommandFirewall)
 
+    /// Serializes ELM327 request/response pairs so concurrent callers (polling vs. DTC scan)
+    /// can never overwrite `pendingContinuation` or interleave bytes in `rxBuffer`.
+    private func acquireCommandLock() async {
+        if !isCommandInFlight {
+            isCommandInFlight = true
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            commandWaiters.append(continuation)
+        }
+    }
+
+    private func releaseCommandLock() {
+        if let next = commandWaiters.first {
+            commandWaiters.removeFirst()
+            next.resume()
+        } else {
+            isCommandInFlight = false
+        }
+    }
+
     public func sendCommand(_ command: String, timeout: TimeInterval = 1.0) async throws -> String {
         let safeCommand = try await firewall.validate(rawCommand: command, vehicleSpeedKmh: Double(telemetry.speedKmh))
+        await acquireCommandLock()
+        defer { releaseCommandLock() }
+
         guard let peripheral, let writeChar else { throw OBDError.notReady }
         guard let data = "\(safeCommand)\r".data(using: .ascii) else { throw OBDError.encodingFailed }
 
@@ -238,22 +264,25 @@ public final class OBDManager: NSObject, ObservableObject {
 
             // Tier 1: Fast (~10-15 Hz)
             for pid in fastCandidates where supportedPIDs.contains(pid) {
+                if isPausedForDiagnostics || Task.isCancelled { break }
                 await pollPID("01\(pid)1")
             }
 
             // Tier 2: Medium (every 6th cycle)
-            if cycle % 6 == 0 {
+            if cycle % 6 == 0 && !isPausedForDiagnostics {
                 for pid in mediumCandidates where supportedPIDs.contains(pid) {
+                    if isPausedForDiagnostics || Task.isCancelled { break }
                     await pollPID("01\(pid)1")
                 }
             }
 
             // Tier 3: Slow (every 24th cycle)
-            if cycle % 24 == 0 {
+            if cycle % 24 == 0 && !isPausedForDiagnostics {
                 for pid in slowCandidates where supportedPIDs.contains(pid) {
+                    if isPausedForDiagnostics || Task.isCancelled { break }
                     await pollPID("01\(pid)1")
                 }
-                if !supportedPIDs.contains("42") {
+                if !isPausedForDiagnostics && !supportedPIDs.contains("42") {
                     await pollBatteryVoltageATRV()
                 }
             }
@@ -300,7 +329,10 @@ public final class OBDManager: NSObject, ObservableObject {
         }
 
         isPausedForDiagnostics = true
-        try? await Task.sleep(nanoseconds: 120_000_000)
+        defer {
+            isPausedForDiagnostics = false
+            isScanningDTCs = false
+        }
 
         do {
             let activeRaw = try await sendCommand("03", timeout: 2.0)
@@ -314,42 +346,27 @@ public final class OBDManager: NSObject, ObservableObject {
         } catch {
             dtcStatusMessage = "DTC scan failed: \(error.localizedDescription)"
         }
-
-        isPausedForDiagnostics = false
-        isScanningDTCs = false
     }
 
     public func clearDTCs() async {
         isScanningDTCs = true
         dtcStatusMessage = nil
+        defer { isScanningDTCs = false }
 
         if isSimulating {
             try? await Task.sleep(nanoseconds: 400_000_000)
             activeDTCs = []
             pendingDTCs = []
             dtcStatusMessage = "Simulated DTCs cleared."
-            isScanningDTCs = false
             return
         }
 
-        isPausedForDiagnostics = true
-        try? await Task.sleep(nanoseconds: 120_000_000)
-
+        // Fail loudly: Mode 04 ECU writes are intentionally hard-blocked by OBDCommandFirewall.
         do {
-            let raw = try await sendCommand("04", timeout: 2.0)
-            if raw.uppercased().contains("44") || raw.uppercased().contains("OK") {
-                activeDTCs = []
-                pendingDTCs = []
-                dtcStatusMessage = "Fault codes cleared and MIL reset."
-            } else {
-                dtcStatusMessage = "ECU response: \(raw)"
-            }
+            _ = try await sendCommand("04", timeout: 2.0)
         } catch {
-            dtcStatusMessage = "Failed to clear DTCs: \(error.localizedDescription)"
+            dtcStatusMessage = error.localizedDescription
         }
-
-        isPausedForDiagnostics = false
-        isScanningDTCs = false
     }
 
     // MARK: - Exhaustive Mode 01 Hex Parser
@@ -506,6 +523,12 @@ extension OBDManager: @preconcurrency CBCentralManagerDelegate, @preconcurrency 
         Task { @MainActor in
             guard !self.isSimulating else { return }
             self.isConnected = false
+            self.peripheral = nil
+            self.writeChar = nil
+            self.telemetry.rpm = 0
+            self.telemetry.speedKmh = 0
+            self.telemetry.gear = "N"
+            self.telemetry.throttlePct = 0
             self.stop()
             central.scanForPeripherals(withServices: [svc])
         }

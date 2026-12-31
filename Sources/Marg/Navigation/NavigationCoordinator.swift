@@ -482,9 +482,8 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
             snap.durationRemainingMin = max(1, Int((remDurS / 60.0).rounded()))
 
             let etaDate = Date().addingTimeInterval(remDurS)
-            let fmt = DateFormatter()
-            fmt.dateFormat = "HH:mm"
-            snap.etaText = fmt.string(from: etaDate)
+            let comps = Calendar.current.dateComponents([.hour, .minute], from: etaDate)
+            snap.etaText = String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
         } else {
             snap.destinationName = dashboard?.activeDestinationName ?? "Saarathi"
         }
@@ -537,14 +536,23 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
         rideStartedAt = nil
     }
 
+    /// Zero-allocation equirectangular approximation (accurate within <0.2% at off-route scales).
     private func nearestDistanceMeters(from loc: CLLocation, polyline: [MargCoordinate]) -> Double {
         guard !polyline.isEmpty else { return 0 }
-        var best = Double.greatestFiniteMagnitude
+        let lat1 = loc.coordinate.latitude
+        let lon1 = loc.coordinate.longitude
+        let cosLat = cos(lat1 * .pi / 180.0)
+        let metersPerDegLat = 111_132.92
+        let metersPerDegLon = 111_412.84 * cosLat
+
+        var bestSq = Double.greatestFiniteMagnitude
         for pt in polyline {
-            let d = loc.distance(from: CLLocation(latitude: pt.latitude, longitude: pt.longitude))
-            if d < best { best = d }
+            let dy = (pt.latitude - lat1) * metersPerDegLat
+            let dx = (pt.longitude - lon1) * metersPerDegLon
+            let distSq = dx * dx + dy * dy
+            if distSq < bestSq { bestSq = distSq }
         }
-        return best
+        return bestSq.squareRoot()
     }
 }
 

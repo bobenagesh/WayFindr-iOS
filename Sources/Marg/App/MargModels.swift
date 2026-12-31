@@ -261,12 +261,14 @@ public final class MargVehicleStore: ObservableObject {
         save()
     }
 
-    public func updateTPMSSensor(for vehicleID: UUID, wheelIsFront: Bool, hexID: String) {
+    public func updateTPMSSensor(for vehicleID: UUID, wheelIsFront: Bool, hexID: String?) {
         guard let idx = vehicles.firstIndex(where: { $0.id == vehicleID }) else { return }
+        let normalized = hexID?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let stored = (normalized?.isEmpty == true) ? nil : normalized
         if wheelIsFront {
-            vehicles[idx].frontTPMSSensorHexID = hexID.uppercased()
+            vehicles[idx].frontTPMSSensorHexID = stored
         } else {
-            vehicles[idx].rearTPMSSensorHexID = hexID.uppercased()
+            vehicles[idx].rearTPMSSensorHexID = stored
         }
         save()
     }

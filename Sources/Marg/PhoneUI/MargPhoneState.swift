@@ -32,13 +32,13 @@ public final class MargDashboardState: ObservableObject {
     @Published public var streamBitrateKbps: Int = 0
     @Published public var udpRxPackets: Int = 0
     @Published public var latencyMs: Int = 0
-    @Published public var gpsAccuracyMeters: Double? = 4.0
+    @Published public var gpsAccuracyMeters: Double? = nil
     @Published public var bikeSpeedKmh: Double = 0.0
     @Published public var bikeRPM: Int = 0
     @Published public var bikeGear: Int = 0
-    @Published public var bikeFuelPercent: Int = 78
-    @Published public var bikeBatteryVolts: Double = 14.1
-    @Published public var bikeOdometerKm: Double = 4218.0
+    @Published public var bikeFuelPercent: Int = 0
+    @Published public var bikeBatteryVolts: Double = 0.0
+    @Published public var bikeOdometerKm: Double = 0.0
     @Published public var lastJoystickLabel: String = "Ready"
 
     /// Hooks attached in Stage 3 (TripperConnectionManager) & Stage 6 (NavigationCoordinator).
@@ -77,21 +77,13 @@ public final class MargDashboardState: ObservableObject {
 
         let targetSSID = activeVehicle?.confirmedSSID ?? "RE_MCM5_260225"
         log.record(category: "WiFi", message: "Direct connect requested for saved SSID \(targetSSID).")
-        if let onConnectRequested {
-            onConnectRequested(targetSSID)
-        } else {
-            // Stage 2 UI preview transition before Stage 3 TripperConnectionManager is attached.
-            connectionPhase = .joiningWiFi(ssid: targetSSID)
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 700_000_000)
-                guard let self else { return }
-                self.connectionPhase = .streaming(ssid: targetSSID)
-                self.streamFPS = 4.0
-                self.streamBitrateKbps = 384
-                self.latencyMs = 14
-                log.record(category: "K1G", message: "Streaming 526x300 H.264 RTP to \(targetSSID).")
-            }
+        guard let onConnectRequested else {
+            let msg = "TripperConnectionManager is not attached."
+            connectionPhase = .error(msg)
+            log.record(category: "WiFi", message: msg)
+            return
         }
+        onConnectRequested(targetSSID)
     }
 
     public func toggleNavigation(log: MargDiagnosticsLogStore) {
@@ -200,15 +192,16 @@ public final class MargDestinationStore: ObservableObject {
         return nil
     }
 
-    private static func extractCoordinates(from text: String) -> MargCoordinate? {
-        let patterns = [
-            #"@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)"#,
-            #"[?&](?:q|ll|destination)=(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)"#,
-            #"(-?\d{1,2}\.\d{3,}),\s*(-?\d{1,3}\.\d{3,})"#
-        ]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern),
-               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+    nonisolated private static let coordinateRegexes: [NSRegularExpression] = [
+        #"@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)"#,
+        #"[?&](?:q|ll|destination)=(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)"#,
+        #"(-?\d{1,2}\.\d{3,}),\s*(-?\d{1,3}\.\d{3,})"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    public nonisolated static func extractCoordinates(from text: String) -> MargCoordinate? {
+        let range = NSRange(text.startIndex..., in: text)
+        for regex in coordinateRegexes {
+            if let match = regex.firstMatch(in: text, range: range),
                match.numberOfRanges >= 3,
                let r1 = Range(match.range(at: 1), in: text),
                let r2 = Range(match.range(at: 2), in: text),

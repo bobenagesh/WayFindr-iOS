@@ -26,9 +26,13 @@ let package = Package(
             ],
             path: "Sources/Marg",
             exclude: [
-                "App/MargApp.swift",
-                "OBDTelemetry/ANTIGRAVITY_INTEGRATION.md"
+                "App/MargApp.swift"
             ]
+        ),
+        .testTarget(
+            name: "MargKitTests",
+            dependencies: ["MargKit"],
+            path: "Tests/MargKitTests"
         )
     ]
 )

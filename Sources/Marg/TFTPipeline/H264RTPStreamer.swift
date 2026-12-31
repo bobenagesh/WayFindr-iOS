@@ -70,6 +70,8 @@ public final class H264RTPStreamer: @unchecked Sendable {
     private var windowFrames: Int = 0
     private var windowBytes: Int = 0
     private var pendingForceKeyframe: Bool = false
+    /// Reusable RTP packet scratch buffer owned exclusively by `encodeQueue` (zero per-packet heap allocations).
+    private var rtpPacketBuffer: [UInt8] = [UInt8](repeating: 0, count: 14 + 1200)
     nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
 
     public init() {
@@ -345,26 +347,36 @@ public final class H264RTPStreamer: @unchecked Sendable {
             if isFirst { fuHeader |= 0x80 }
             if isLast { fuHeader |= 0x40 }
 
-            var packet = [UInt8](repeating: 0, count: 14 + chunkLen)
-            writeRTPHeader(into: &packet, marker: isLast && markLastPacket, timestamp: rtpTimestamp)
-            packet[12] = fuIndicator
-            packet[13] = fuHeader
-            for i in 0..<chunkLen {
-                packet[14 + i] = base[offset + i]
+            let packetLen = 14 + chunkLen
+            if rtpPacketBuffer.count < packetLen {
+                rtpPacketBuffer = [UInt8](repeating: 0, count: packetLen)
             }
-            sendUDPBytes(packet)
+            writeRTPHeader(into: &rtpPacketBuffer, marker: isLast && markLastPacket, timestamp: rtpTimestamp)
+            rtpPacketBuffer[12] = fuIndicator
+            rtpPacketBuffer[13] = fuHeader
+            rtpPacketBuffer.withUnsafeMutableBytes { dst in
+                if let dstBase = dst.baseAddress {
+                    memcpy(dstBase + 14, base + offset, chunkLen)
+                }
+            }
+            sendUDPScratchBuffer(count: packetLen)
             offset += chunkLen
         }
     }
 
     private func sendSingleNALPacket(_ nal: UnsafeBufferPointer<UInt8>, rtpTimestamp: UInt32, marker: Bool) {
         guard let base = nal.baseAddress, !nal.isEmpty else { return }
-        var packet = [UInt8](repeating: 0, count: 12 + nal.count)
-        writeRTPHeader(into: &packet, marker: marker, timestamp: rtpTimestamp)
-        for i in 0..<nal.count {
-            packet[12 + i] = base[i]
+        let packetLen = 12 + nal.count
+        if rtpPacketBuffer.count < packetLen {
+            rtpPacketBuffer = [UInt8](repeating: 0, count: packetLen)
         }
-        sendUDPBytes(packet)
+        writeRTPHeader(into: &rtpPacketBuffer, marker: marker, timestamp: rtpTimestamp)
+        rtpPacketBuffer.withUnsafeMutableBytes { dst in
+            if let dstBase = dst.baseAddress {
+                memcpy(dstBase + 12, base, nal.count)
+            }
+        }
+        sendUDPScratchBuffer(count: packetLen)
     }
 
     private func writeRTPHeader(into buf: inout [UInt8], marker: Bool, timestamp: UInt32) {
@@ -428,16 +440,16 @@ public final class H264RTPStreamer: @unchecked Sendable {
         return true
     }
 
-    private func sendUDPBytes(_ bytes: [UInt8]) {
-        guard !bytes.isEmpty else { return }
+    private func sendUDPScratchBuffer(count: Int) {
+        guard count > 0, count <= rtpPacketBuffer.count else { return }
         if udpFD < 0 {
             guard openUDPSocket(ip: lastDashIPv4, port: lastVideoPort) else { return }
         }
         var addr = destAddr
-        let sent: ssize_t = bytes.withUnsafeBytes { rawBuf in
+        let sent: ssize_t = rtpPacketBuffer.withUnsafeBytes { rawBuf in
             withUnsafePointer(to: &addr) { addrPtr in
                 addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    Darwin.sendto(udpFD, rawBuf.baseAddress, bytes.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    Darwin.sendto(udpFD, rawBuf.baseAddress, count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
         }
@@ -449,10 +461,10 @@ public final class H264RTPStreamer: @unchecked Sendable {
                 if openUDPSocket(ip: lastDashIPv4, port: lastVideoPort) {
                     pendingForceKeyframe = true
                     var retryAddr = destAddr
-                    _ = bytes.withUnsafeBytes { rawBuf in
+                    _ = rtpPacketBuffer.withUnsafeBytes { rawBuf in
                         withUnsafePointer(to: &retryAddr) { addrPtr in
                             addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                                Darwin.sendto(udpFD, rawBuf.baseAddress, bytes.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                                Darwin.sendto(udpFD, rawBuf.baseAddress, count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
                             }
                         }
                     }

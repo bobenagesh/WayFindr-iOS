@@ -15,7 +15,7 @@ import UIKit
 
 // MARK: - 1. Poppins Typography Helper
 
-public enum MargFontWeight: Sendable {
+public enum MargFontWeight: Hashable, Sendable {
     case regular
     case medium
     case semibold
@@ -54,23 +54,49 @@ public enum MargFontWeight: Sendable {
 }
 
 public enum MargTypography {
+    private struct FontCacheKey: Hashable {
+        let weight: MargFontWeight
+        let sizeTenths: Int
+    }
+
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var uiFontCache: [FontCacheKey: UIFont] = [:]
+    private static let hasBundledPoppins: Bool = (UIFont(name: MargFontWeight.regular.postScriptName, size: 12) != nil)
+
     /// Returns the bundled Poppins font when available, falling back seamlessly to SF Pro Rounded.
     public static func poppins(_ size: CGFloat, weight: MargFontWeight = .regular) -> Font {
-        if UIFont(name: weight.postScriptName, size: size) != nil {
+        if hasBundledPoppins {
             return .custom(weight.postScriptName, size: size)
         }
         return .system(size: size, weight: weight.swiftUIWeight, design: .rounded)
     }
 
+    /// Cached UIFont lookup for the 15 FPS CoreGraphics TFT renderer (avoids repeated font-table scans).
     public static func uiPoppins(_ size: CGFloat, weight: MargFontWeight = .regular) -> UIFont {
-        if let font = UIFont(name: weight.postScriptName, size: size) {
-            return font
+        let key = FontCacheKey(weight: weight, sizeTenths: Int((size * 10.0).rounded()))
+        cacheLock.lock()
+        if let cached = uiFontCache[key] {
+            cacheLock.unlock()
+            return cached
         }
-        let base = UIFont.systemFont(ofSize: size, weight: weight.uiFontWeight)
-        if let rounded = base.fontDescriptor.withDesign(.rounded) {
-            return UIFont(descriptor: rounded, size: size)
+        cacheLock.unlock()
+
+        let resolved: UIFont
+        if hasBundledPoppins, let font = UIFont(name: weight.postScriptName, size: size) {
+            resolved = font
+        } else {
+            let base = UIFont.systemFont(ofSize: size, weight: weight.uiFontWeight)
+            if let rounded = base.fontDescriptor.withDesign(.rounded) {
+                resolved = UIFont(descriptor: rounded, size: size)
+            } else {
+                resolved = base
+            }
         }
-        return base
+
+        cacheLock.lock()
+        uiFontCache[key] = resolved
+        cacheLock.unlock()
+        return resolved
     }
 }
 

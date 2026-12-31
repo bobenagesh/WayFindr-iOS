@@ -55,13 +55,20 @@ public final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplate
         didDisconnect interfaceController: CPInterfaceController,
         from window: CPWindow
     ) {
+        let container = AppContainer.shared
+        container.onCarPlayMapThemeChanged = nil
+        container.onCarPlayLocationUpdated = nil
+        container.onCarPlayRouteChanged = nil
+        container.onCarPlaySnapshotUpdated = nil
+        container.onCarPlaySafetyAlert = nil
+
         navigationSession?.finishTrip()
         navigationSession = nil
         self.interfaceController = nil
         self.carWindow = nil
         self.mapViewController = nil
         self.mapTemplate = nil
-        AppContainer.shared.diagnosticsLog.record(category: "CarPlay", message: "Disconnected CarPlay scene.")
+        container.diagnosticsLog.record(category: "CarPlay", message: "Disconnected CarPlay scene.")
     }
 
     private func buildMapTemplate() -> CPMapTemplate {
@@ -215,7 +222,8 @@ extension CarPlaySceneDelegate: CPSearchTemplateDelegate {
         updatedSearchText searchText: String,
         completionHandler: @escaping ([CPListItem]) -> Void
     ) {
-        Task {
+        nonisolated(unsafe) let reply = completionHandler
+        Task { @MainActor in
             let near = AppContainer.shared.navigationCoordinator.currentLocation.map {
                 MargCoordinate(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)
             }
@@ -228,7 +236,7 @@ extension CarPlaySceneDelegate: CPSearchTemplateDelegate {
                 item.userInfo = res
                 return item
             }
-            completionHandler(items)
+            reply(items)
         }
     }
 

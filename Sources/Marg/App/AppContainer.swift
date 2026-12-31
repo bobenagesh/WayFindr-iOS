@@ -99,13 +99,15 @@ public final class AppContainer {
     }
 
     /// Starts Bluetooth / Location hardware services cleanly AFTER the UIWindowScene & SplashView are active.
+    /// Note: TPMS BLE scanning stays OFF unless Front/Rear sensors are paired (or Settings Scanner is opened),
+    /// protecting the shared 2.4 GHz radio during Tripper Dash H.264 Wi-Fi streaming.
     public func startPostLaunchServices() {
         navigationCoordinator.requestLocationPermissions()
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 600_000_000)
             guard let self else { return }
             self.obdManager.startBluetoothScanning()
-            self.tpmsProvider.startPassiveScanning()
+            self.tpmsProvider.startDutyCycledMonitoringIfPaired()
         }
     }
 
@@ -115,6 +117,15 @@ public final class AppContainer {
             vehicleStore.updateTPMSSensor(for: activeID, wheelIsFront: wheel == .front, hexID: hexID)
         }
         diagnosticsLog.record(category: "TPMS", message: "Paired BLE TPMS sensor \(hexID) to \(wheel.rawValue) wheel.")
+        pushTFTSnapshot()
+    }
+
+    public func unpairTPMSSensor(wheel: TireWheel) {
+        tpmsProvider.unpairSensor(wheel: wheel)
+        if let activeID = vehicleStore.activeVehicle?.id {
+            vehicleStore.updateTPMSSensor(for: activeID, wheelIsFront: wheel == .front, hexID: nil)
+        }
+        diagnosticsLog.record(category: "TPMS", message: "Unlinked BLE TPMS sensor from \(wheel.rawValue) wheel.")
         pushTFTSnapshot()
     }
 

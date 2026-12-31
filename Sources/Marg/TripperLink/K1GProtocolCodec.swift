@@ -158,6 +158,7 @@ public final class K1GRollingSequence: @unchecked Sendable {
 // MARK: - 3. K1G Packet Codec
 
 public enum K1GPacketCodec {
+    private static let outboundHeaderPrefix = Data(K1GConstants.icHeaderMarker + K1GConstants.magic)
 
     public static func encode(segments: [K1GSegment], seq: UInt8) -> Data {
         let capacity = 17 + segments.reduce(0) { $0 + 4 + $1.payload.count }
@@ -193,7 +194,7 @@ public enum K1GPacketCodec {
         if limit >= 17 {
             let start = data.index(data.startIndex, offsetBy: 8)
             let end = data.index(data.startIndex, offsetBy: 16)
-            if data[start..<end] == Data(K1GConstants.icHeaderMarker + K1GConstants.magic) {
+            if data[start..<end] == outboundHeaderPrefix {
                 offset = 17
             }
         }
@@ -392,7 +393,8 @@ public enum K1GPacketCodec {
 
     public static func makeMetadata0030(seq: UInt8, cellSignal0to255: Int = 180, navDistanceMeters: Int = 0) -> Data {
         var body = Data(capacity: 48)
-        body.append(contentsOf: [0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00])
+        // 4 segments + 1 wire count offset = 0x0005
+        body.append(contentsOf: [0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00])
         body.append(contentsOf: K1GConstants.icHeaderMarker)
         body.append(contentsOf: K1GConstants.magic)
         body.append(seq)

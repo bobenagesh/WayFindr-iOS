@@ -27,6 +27,14 @@ public final class TFTDisplayEngine: @unchecked Sendable {
     private let height: Int = K1GConstants.videoHeight
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
 
+    // Reusable immutable resources (avoid per-frame CoreGraphics/Foundation allocations at 15 FPS)
+    private let bottomScrimGradient: CGGradient?
+    private let sunBloomGradient: CGGradient?
+    private let uvSpectrumGradient: CGGradient?
+    nonisolated(unsafe) private static let leftParagraphStyle: NSParagraphStyle = makeParagraphStyle(.left)
+    nonisolated(unsafe) private static let centerParagraphStyle: NSParagraphStyle = makeParagraphStyle(.center)
+    nonisolated(unsafe) private static let rightParagraphStyle: NSParagraphStyle = makeParagraphStyle(.right)
+
     private var pixelBufferPool: CVPixelBufferPool?
     private var timer: DispatchSourceTimer?
     private var isRunning: Bool = false
@@ -44,6 +52,32 @@ public final class TFTDisplayEngine: @unchecked Sendable {
     public var onProjectionLatchTick: (@Sendable () -> Void)?
 
     public init() {
+        self.bottomScrimGradient = CGGradient(
+            colorsSpace: colorSpace,
+            colors: [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.80).cgColor] as CFArray,
+            locations: [0.0, 1.0]
+        )
+        self.sunBloomGradient = CGGradient(
+            colorsSpace: colorSpace,
+            colors: [
+                UIColor(red: 1.0, green: 0.98, blue: 0.85, alpha: 0.92).cgColor,
+                UIColor(red: 0.99, green: 0.85, blue: 0.28, alpha: 0.45).cgColor,
+                UIColor(red: 0.98, green: 0.57, blue: 0.24, alpha: 0.0).cgColor
+            ] as CFArray,
+            locations: [0.0, 0.42, 1.0]
+        )
+        self.uvSpectrumGradient = CGGradient(
+            colorsSpace: colorSpace,
+            colors: [
+                UIColor.systemGreen.cgColor,
+                UIColor.systemYellow.cgColor,
+                UIColor.systemOrange.cgColor,
+                UIColor.systemRed.cgColor,
+                UIColor.systemPurple.cgColor
+            ] as CFArray,
+            locations: [0.0, 0.25, 0.5, 0.75, 1.0]
+        )
+
         if let url = Bundle.main.url(forResource: "himalayan450_marker", withExtension: "png")
             ?? Bundle.main.url(forResource: "himalayan450_marker", withExtension: "png", subdirectory: "RiderMarkers"),
            let data = try? Data(contentsOf: url),
@@ -533,19 +567,15 @@ public final class TFTDisplayEngine: @unchecked Sendable {
 
         // Subtle bottom scrim so the bottom-aligned clock stays razor-sharp above the OEM Golden Line
         let scrimRect = CGRect(x: 0, y: fullRect.maxY - 122, width: fullRect.width, height: 122)
-        if let scrim = CGGradient(
-            colorsSpace: colorSpace,
-            colors: [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.80).cgColor] as CFArray,
-            locations: [0.0, 1.0]
-        ) {
+        if let scrim = bottomScrimGradient {
             ctx.drawLinearGradient(scrim, start: CGPoint(x: fullRect.midX, y: scrimRect.minY), end: CGPoint(x: fullRect.midX, y: scrimRect.maxY), options: [])
         }
 
         // Clock & weather aligned cleanly at the bottom of the upper dome, right above the OEM Golden Line
-        let timeFmt = DateFormatter()
-        timeFmt.dateFormat = "HH:mm"
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: snapshot.timestamp)
+        let clockStr = String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
         drawText(
-            timeFmt.string(from: snapshot.timestamp),
+            clockStr,
             in: CGRect(x: 60, y: fullRect.maxY - 82, width: fullRect.width - 120, height: 50),
             font: MargTypography.uiPoppins(46, weight: .bold),
             color: primaryText,
@@ -803,15 +833,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             let pulse = 1.0 + CGFloat(sin(Double(phaseSlow) * .pi * 2.0)) * 0.08
             let sunCenter = CGPoint(x: circle.maxX - 78, y: circle.minY + 52)
             let outerR: CGFloat = 68 * pulse
-            if let sunGrad = CGGradient(
-                colorsSpace: colorSpace,
-                colors: [
-                    UIColor(red: 1.0, green: 0.98, blue: 0.85, alpha: 0.92).cgColor,
-                    UIColor(red: 0.99, green: 0.85, blue: 0.28, alpha: 0.45).cgColor,
-                    UIColor(red: 0.98, green: 0.57, blue: 0.24, alpha: 0.0).cgColor
-                ] as CFArray,
-                locations: [0.0, 0.42, 1.0]
-            ) {
+            if let sunGrad = sunBloomGradient {
                 ctx.drawRadialGradient(
                     sunGrad,
                     startCenter: sunCenter,
@@ -868,17 +890,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
                 ctx.saveGState()
                 ctx.addPath(UIBezierPath(roundedRect: bar, cornerRadius: 2).cgPath)
                 ctx.clip()
-                if let uvGrad = CGGradient(
-                    colorsSpace: colorSpace,
-                    colors: [
-                        UIColor.systemGreen.cgColor,
-                        UIColor.systemYellow.cgColor,
-                        UIColor.systemOrange.cgColor,
-                        UIColor.systemRed.cgColor,
-                        UIColor.systemPurple.cgColor
-                    ] as CFArray,
-                    locations: [0.0, 0.25, 0.5, 0.75, 1.0]
-                ) {
+                if let uvGrad = uvSpectrumGradient {
                     ctx.drawLinearGradient(uvGrad, start: CGPoint(x: bar.minX, y: bar.midY), end: CGPoint(x: bar.maxX, y: bar.midY), options: [])
                 }
                 ctx.restoreGState()
@@ -1150,10 +1162,20 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         drawText(text, in: rect, font: font, color: color, alignment: .center)
     }
 
-    private func drawText(_ text: String, in rect: CGRect, font: UIFont, color: UIColor, alignment: NSTextAlignment) {
+    private static func makeParagraphStyle(_ alignment: NSTextAlignment) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.alignment = alignment
         style.lineBreakMode = .byTruncatingTail
+        return style.copy() as! NSParagraphStyle
+    }
+
+    private func drawText(_ text: String, in rect: CGRect, font: UIFont, color: UIColor, alignment: NSTextAlignment) {
+        let style: NSParagraphStyle
+        switch alignment {
+        case .left: style = Self.leftParagraphStyle
+        case .right: style = Self.rightParagraphStyle
+        default: style = Self.centerParagraphStyle
+        }
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: color,

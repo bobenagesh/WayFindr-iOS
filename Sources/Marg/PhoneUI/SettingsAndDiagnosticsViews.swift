@@ -29,6 +29,9 @@ public struct SettingsView: View {
     @State private var frontTagInput: String = ""
     @State private var rearTagInput: String = ""
     @State private var copiedFrameID: String?
+    @State private var bleSearchFilter: String = ""
+    @State private var bleMinRSSI: Double = -85.0
+    @State private var bleTPMSOnly: Bool = true
 
     public init(container: AppContainer) {
         self.container = container
@@ -165,162 +168,254 @@ public struct SettingsView: View {
                     LabeledContent("Active Map Engine", value: appearance.mapProvider.displayTitle)
                 }
 
-                // Direct BLE TPMS Sensors (Learn Mode — iOS sandboxing blocks reading Bosch app)
-                Section("Bosch / BLE TPMS Sensors") {
-                    Text("iOS does not allow reading data from the Bosch app. Saarathi reads live tire pressure directly from your bike's BLE TPMS valve broadcasts.")
-                        .font(MargTypography.poppins(11, weight: .regular))
-                        .foregroundStyle(.secondary)
+                // nRF-Style BLE TPMS Scanner & 1-Tap Front/Rear Tire Adder (Zero External Dependencies, Main-Queue Safe)
+                Section("BLE TPMS Scanner (nRF Core • Bosch 0x02A6)") {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Direct BLE Valve Scanner")
+                                .font(MargTypography.poppins(13, weight: .bold))
+                            Text("Auto-identifies Robert Bosch GmbH (0x02A6 / 0xFDE9), SensAiry & BLE TPMS valves.")
+                                .font(MargTypography.poppins(10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button {
+                            if tpmsProvider.isActivelyScanning {
+                                tpmsProvider.stopScanning()
+                            } else {
+                                tpmsProvider.setInteractiveScannerOpen(true)
+                            }
+                        } label: {
+                            Text(tpmsProvider.isActivelyScanning ? "SCANNING" : "PAUSED")
+                                .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(
+                                    (tpmsProvider.isActivelyScanning ? MargPalette.streamingGreen : Color.secondary).opacity(0.20),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(tpmsProvider.isActivelyScanning ? MargPalette.streamingGreen : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // Paired Front & Rear Tire Slots
+                    HStack(spacing: 10) {
+                        pairedTireSlotCard(
+                            title: "FRONT TIRE",
+                            wheel: .front,
+                            tagID: tpmsProvider.pairedFrontTagID,
+                            reading: tpmsProvider.frontReading
+                        )
+                        pairedTireSlotCard(
+                            title: "REAR TIRE",
+                            wheel: .rear,
+                            tagID: tpmsProvider.pairedRearTagID,
+                            reading: tpmsProvider.rearReading
+                        )
+                    }
+                    .padding(.vertical, 2)
+
+                    // nRF Filter Bar: Search + TPMS Only Toggle + RSSI Proximity Slider
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField("Filter Tag ID, Bosch, 02A6, or hex...", text: $bleSearchFilter)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                                .font(.system(size: 12, design: .monospaced))
+                            Button(bleTPMSOnly ? "TPMS Only" : "All BLE") {
+                                bleTPMSOnly.toggle()
+                            }
+                            .font(MargTypography.poppins(10.5, weight: .bold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(bleTPMSOnly ? MargPalette.actionBlue : Color.secondary.opacity(0.20), in: Capsule())
+                            .foregroundStyle(bleTPMSOnly ? .white : .primary)
+                            .buttonStyle(.plain)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("Proximity Filter (Near Valve)")
+                                    .font(MargTypography.poppins(11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("≥ \(Int(bleMinRSSI)) dBm")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(MargPalette.actionBlue)
+                            }
+                            Slider(value: $bleMinRSSI, in: -98...(-45), step: 1)
+                                .tint(MargPalette.actionBlue)
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    // Live Discovered BLE Devices List with 1-Tap +Front / +Rear Assignment
+                    let filteredFrames = tpmsProvider.rawFrames.filter { frame in
+                        if bleTPMSOnly && frame.isConsumerNoise && !frame.matchesTagID(tpmsProvider.pairedFrontTagID) && !frame.matchesTagID(tpmsProvider.pairedRearTagID) {
+                            return false
+                        }
+                        if bleTPMSOnly && !frame.isLikelyTPMS && !frame.matchesTagID(tpmsProvider.pairedFrontTagID) && !frame.matchesTagID(tpmsProvider.pairedRearTagID) && bleSearchFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            // When TPMS Only is active, hide generic non-TPMS devices unless matched or searched
+                            return false
+                        }
+                        if Double(frame.rssi) < bleMinRSSI { return false }
+                        return frame.matchesSearchQuery(bleSearchFilter)
+                    }
 
                     HStack {
-                        Label("Front Tire", systemImage: "gauge.with.dots.needle.33percent")
-                            .font(MargTypography.poppins(13, weight: .semibold))
+                        Text("Discovered BLE Devices (\(filteredFrames.count) / \(tpmsProvider.rawFrames.count))")
+                            .font(MargTypography.poppins(11.5, weight: .bold))
                         Spacer()
-                        Text(tpmsProvider.frontReading.map { String(format: "%.1f PSI • %d°C", $0.pressurePSI, Int($0.temperatureC.rounded())) } ?? "Waiting BLE...")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Label("Rear Tire", systemImage: "gauge.with.dots.needle.67percent")
-                            .font(MargTypography.poppins(13, weight: .semibold))
-                        Spacer()
-                        Text(tpmsProvider.rearReading.map { String(format: "%.1f PSI • %d°C", $0.pressurePSI, Int($0.temperatureC.rounded())) } ?? "Waiting BLE...")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                        Button("Clear List") {
+                            tpmsProvider.clearRawFrames()
+                        }
+                        .font(MargTypography.poppins(11, weight: .semibold))
+                        .foregroundStyle(MargPalette.actionBlue)
+                        .buttonStyle(.plain)
                     }
 
-                    if !tpmsProvider.discoveredCandidates.isEmpty {
-                        ForEach(tpmsProvider.discoveredCandidates, id: \.sensorHexID) { cand in
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("BLE \(cand.sensorHexID)")
+                    if filteredFrames.isEmpty {
+                        Text(bleTPMSOnly
+                             ? "No TPMS broadcasts above \(Int(bleMinRSSI)) dBm yet. Spin the wheel / release ~1 PSI, or tap 'TPMS Only' to switch to 'All BLE'."
+                             : "No BLE devices match current RSSI / search filter.")
+                            .font(MargTypography.poppins(11))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 4)
+                    } else {
+                        ForEach(filteredFrames) { frame in
+                            let isFront = frame.matchesTagID(tpmsProvider.pairedFrontTagID)
+                            let isRear = frame.matchesTagID(tpmsProvider.pairedRearTagID)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Text(frame.localName)
                                         .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                    Text(String(format: "%.1f PSI • %d°C • RSSI %d", cand.pressurePSI, Int(cand.temperatureC.rounded()), cand.rssi))
-                                        .font(.system(size: 11, design: .monospaced))
+                                        .lineLimit(1)
+                                    if isFront {
+                                        Text("FRONT")
+                                            .font(.system(size: 9, weight: .heavy))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(MargPalette.streamingGreen, in: Capsule())
+                                            .foregroundStyle(.black)
+                                    } else if isRear {
+                                        Text("REAR")
+                                            .font(.system(size: 9, weight: .heavy))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(MargPalette.actionBlue, in: Capsule())
+                                            .foregroundStyle(.white)
+                                    }
+                                    Spacer()
+                                    Text("\(frame.rssi) dBm")
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(frame.rssi >= -65 ? MargPalette.streamingGreen : .orange)
+                                }
+
+                                HStack {
+                                    Text(frame.vendorLabel)
+                                        .font(MargTypography.poppins(10, weight: .semibold))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(MargPalette.actionBlue.opacity(0.15), in: Capsule())
+                                        .foregroundStyle(MargPalette.actionBlue)
+                                    Spacer()
+                                    Text("Tag \(frame.suggestedTagID) • \(frame.isConnectable ? "GATT" : "0xFF")")
+                                        .font(.system(size: 10, design: .monospaced))
                                         .foregroundStyle(.secondary)
                                 }
-                                Spacer()
-                                Button("Front") {
-                                    container.pairTPMSSensor(hexID: cand.sensorHexID, to: .front)
+
+                                if let psi = frame.decodedPSI {
+                                    Text(String(format: "Decoded: %.1f PSI • %d°C", psi, Int((frame.decodedTempC ?? 30).rounded())))
+                                        .font(MargTypography.poppins(11.5, weight: .bold))
+                                        .foregroundStyle(MargPalette.streamingGreen)
+                                }
+
+                                if !frame.manufacturerHex.isEmpty {
+                                    Text("0xFF: \(frame.manufacturerHex)")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                                if !frame.serviceDataHex.isEmpty {
+                                    Text("0x16: \(frame.serviceDataHex)")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(.orange)
+                                        .textSelection(.enabled)
+                                }
+
+                                HStack(spacing: 8) {
+                                    Button(isFront ? "✓ Front Tire" : "+ Front Tire") {
+                                        frontTagInput = frame.suggestedTagID
+                                        container.pairTPMSSensor(hexID: frame.suggestedTagID, to: .front)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(isFront ? MargPalette.streamingGreen : MargPalette.actionBlue)
+                                    .foregroundStyle(isFront ? .black : .white)
+                                    .controlSize(.mini)
+
+                                    Button(isRear ? "✓ Rear Tire" : "+ Rear Tire") {
+                                        rearTagInput = frame.suggestedTagID
+                                        container.pairTPMSSensor(hexID: frame.suggestedTagID, to: .rear)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(isRear ? MargPalette.streamingGreen : Color.secondary.opacity(0.35))
+                                    .foregroundStyle(isRear ? .black : .primary)
+                                    .controlSize(.mini)
+
+                                    Spacer()
+
+                                    Button(copiedFrameID == frame.id ? "Copied ✓" : "Copy Hex") {
+                                        let summary = "\(frame.localName) | \(frame.vendorLabel) | Tag \(frame.suggestedTagID) | RSSI \(frame.rssi) | 0xFF: \(frame.manufacturerHex) | 0x16: \(frame.serviceDataHex)"
+                                        UIPasteboard.general.string = summary
+                                        copiedFrameID = frame.id
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                }
+                            }
+                            .padding(10)
+                            .background(
+                                ((isFront || isRear) ? MargPalette.streamingGreen.opacity(0.12) : Color.secondary.opacity(0.09)),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
+                        }
+                    }
+
+                    // Manual Tag ID Fallback Entry
+                    DisclosureGroup("Manual BLE Tag ID Entry") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                TextField("Front Tag ID (e.g. A4F91C22)", text: $frontTagInput)
+                                    .textInputAutocapitalization(.characters)
+                                    .autocorrectionDisabled()
+                                    .font(.system(size: 12, design: .monospaced))
+                                Button("Save") {
+                                    container.pairTPMSSensor(hexID: frontTagInput, to: .front)
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.mini)
-                                Button("Rear") {
-                                    container.pairTPMSSensor(hexID: cand.sensorHexID, to: .rear)
+                                .disabled(frontTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                            HStack(spacing: 8) {
+                                TextField("Rear Tag ID (e.g. B7D20E41)", text: $rearTagInput)
+                                    .textInputAutocapitalization(.characters)
+                                    .autocorrectionDisabled()
+                                    .font(.system(size: 12, design: .monospaced))
+                                Button("Save") {
+                                    container.pairTPMSSensor(hexID: rearTagInput, to: .rear)
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.borderedProminent)
                                 .controlSize(.mini)
+                                .disabled(rearTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                         }
+                        .padding(.top, 6)
                     }
-
-                    Button {
-                        container.tpmsProvider.clearRawFrames()
-                        container.tpmsProvider.startPassiveScanning()
-                        container.diagnosticsLog.record(category: "TPMS", message: "Restarted passive BLE 0xFF/0x16 TPMS scan.")
-                    } label: {
-                        Label("Scan for BLE TPMS Sensors", systemImage: "dot.radiowaves.left.and.right")
-                            .font(MargTypography.poppins(13, weight: .semibold))
-                            .foregroundStyle(MargPalette.actionBlue)
-                    }
-
-                    // Manual Tag ID Entry (Front & Rear)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Manual BLE Tag ID Pairing")
-                            .font(MargTypography.poppins(12, weight: .bold))
-                        HStack(spacing: 8) {
-                            TextField("Front Tag ID (e.g. A4F91C22)", text: $frontTagInput)
-                                .textInputAutocapitalization(.characters)
-                                .autocorrectionDisabled()
-                                .font(.system(size: 12, design: .monospaced))
-                            Button("Save") {
-                                container.pairTPMSSensor(hexID: frontTagInput, to: .front)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.mini)
-                            .disabled(frontTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                        HStack(spacing: 8) {
-                            TextField("Rear Tag ID (e.g. B7D20E41)", text: $rearTagInput)
-                                .textInputAutocapitalization(.characters)
-                                .autocorrectionDisabled()
-                                .font(.system(size: 12, design: .monospaced))
-                            Button("Save") {
-                                container.pairTPMSSensor(hexID: rearTagInput, to: .rear)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.mini)
-                            .disabled(rearTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-                    .padding(.vertical, 4)
-
-                    // Raw BLE Hex Inspector (0xFF Manufacturer Data & 0x16 Service Data)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Raw BLE Hex Inspector (0xFF / 0x16)")
-                                .font(MargTypography.poppins(12, weight: .bold))
-                            Spacer()
-                            Text("\(tpmsProvider.rawFrames.count) seen")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                        if tpmsProvider.rawFrames.isEmpty {
-                            Text("Stand near the bike and spin the wheel or release ~1 PSI to capture raw Bosch BLE packets.")
-                                .font(MargTypography.poppins(11))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(tpmsProvider.rawFrames) { frame in
-                                let isMatch = frame.matchesTagID(tpmsProvider.pairedFrontTagID) || frame.matchesTagID(tpmsProvider.pairedRearTagID)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack {
-                                        Text(frame.localName)
-                                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                                            .lineLimit(1)
-                                        if isMatch {
-                                            Text("TAG MATCH")
-                                                .font(.system(size: 9, weight: .heavy))
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(MargPalette.streamingGreen, in: Capsule())
-                                                .foregroundStyle(.black)
-                                        }
-                                        Spacer()
-                                        Text("\(frame.rssi) dBm")
-                                            .font(.system(size: 10.5, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    if !frame.manufacturerHex.isEmpty {
-                                        Text("0xFF: \(frame.manufacturerHex)")
-                                            .font(.system(size: 10.5, design: .monospaced))
-                                            .foregroundStyle(MargPalette.actionBlue)
-                                            .textSelection(.enabled)
-                                    }
-                                    if !frame.serviceDataHex.isEmpty {
-                                        Text("0x16: \(frame.serviceDataHex)")
-                                            .font(.system(size: 10.5, design: .monospaced))
-                                            .foregroundStyle(.orange)
-                                            .textSelection(.enabled)
-                                    }
-                                    HStack {
-                                        Spacer()
-                                        Button(copiedFrameID == frame.id ? "Copied ✓" : "Copy Hex") {
-                                            let summary = "\(frame.localName) | RSSI \(frame.rssi) | 0xFF: \(frame.manufacturerHex) | 0x16: \(frame.serviceDataHex)"
-                                            UIPasteboard.general.string = summary
-                                            copiedFrameID = frame.id
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
-                                    }
-                                }
-                                .padding(8)
-                                .background(
-                                    (isMatch ? MargPalette.streamingGreen.opacity(0.14) : Color.secondary.opacity(0.10)),
-                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                )
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
+                    .font(MargTypography.poppins(12, weight: .semibold))
                 }
                 .onAppear {
                     if frontTagInput.isEmpty {
@@ -329,6 +424,10 @@ public struct SettingsView: View {
                     if rearTagInput.isEmpty {
                         rearTagInput = tpmsProvider.pairedRearTagID ?? vehicleStore.activeVehicle?.rearTPMSSensorHexID ?? ""
                     }
+                    tpmsProvider.setInteractiveScannerOpen(true)
+                }
+                .onDisappear {
+                    tpmsProvider.setInteractiveScannerOpen(false)
                 }
 
                 // Hardware Safety Summary
@@ -383,6 +482,51 @@ public struct SettingsView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func pairedTireSlotCard(
+        title: String,
+        wheel: TireWheel,
+        tagID: String?,
+        reading: TPMSReading?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if tagID != nil {
+                    Button {
+                        if wheel == .front { frontTagInput = "" } else { rearTagInput = "" }
+                        container.unpairTPMSSensor(wheel: wheel)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Text(tagID ?? "Not Paired")
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(tagID != nil ? MargPalette.streamingGreen : .secondary)
+                .lineLimit(1)
+            Text(
+                reading.map { String(format: "%.1f PSI • %d°C", $0.pressurePSI, Int($0.temperatureC.rounded())) }
+                    ?? (tagID != nil ? "Waiting BLE..." : "Tap + below")
+            )
+            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(
+            (tagID != nil ? MargPalette.streamingGreen.opacity(0.11) : Color.secondary.opacity(0.10)),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
     }
 }
 

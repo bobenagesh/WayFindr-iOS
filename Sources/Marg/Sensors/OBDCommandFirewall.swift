@@ -1,17 +1,13 @@
 //
-//  OBDManager.swift
+//  OBDCommandFirewall.swift
 //  Marg (Saarathi — Royal Enfield Tripper Dash & Apple CarPlay Companion)
 //
-//  Stage 4: Read-Only OBD-II ELM327 Manager & Strict CAN Bus Firewall
-//  - Zero-regex OBDCommandFirewall: allows AT init, Mode 01 live PIDs, and
-//    stationary-only Mode 03 DTC scans (<= 0.5 km/h); hard-blocks Mode 04 & CAN writes
-//  - Prefers BLE GATT (FFF0/FFE0/18F0) so Wi-Fi stays dedicated to the Tripper Dash
+//  Read-Only OBD-II ELM327 CAN Bus Firewall & Live Snapshot Model.
+//  Allows AT init, Mode 01 live PIDs, and stationary-only Mode 03/07 DTC scans
+//  (<= 0.5 km/h); hard-blocks Mode 04 ECU fault clears and raw CAN writes.
 //
 
-import Combine
-import CoreBluetooth
 import Foundation
-import Network
 
 public struct OBDLiveSnapshot: Equatable, Sendable {
     public var rpm: Double = 0
