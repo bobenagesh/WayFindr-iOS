@@ -54,9 +54,13 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
 
     private var activeDestination: MargSavedDestination?
     private var lastRerouteAt: Date = .distantPast
+    private var consecutiveOffRouteFixes: Int = 0
+    private var rerouteRequestID: UInt64 = 0
+    private var rerouteTask: Task<Void, Never>?
     private var lastSpokenStepIndex: Int = -1
     private var smoothedHeadingDegrees: Double = 0.0
     private var hasValidHeading: Bool = false
+    private var lastHeadingLogAt: Date = .distantPast
 
     // Live ride recorder state
     private var rideStartedAt: Date?
@@ -342,13 +346,23 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
             origin = MargCoordinate(latitude: 18.5204, longitude: 73.8567) // Default Pune fallback on simulator
         }
 
-        Task { [weak self] in
-            await self?.buildRoute(from: origin, to: destination, isReroute: false)
+        rerouteTask?.cancel()
+        rerouteTask = nil
+        rerouteRequestID &+= 1
+        consecutiveOffRouteFixes = 0
+
+        let reqID = rerouteRequestID
+        rerouteTask = Task { [weak self] in
+            await self?.buildRoute(from: origin, to: destination, isReroute: false, requestID: reqID, offRouteDistM: 0)
         }
     }
 
     public func stopNavigation() {
         guard isNavigating else { return }
+        rerouteTask?.cancel()
+        rerouteTask = nil
+        rerouteRequestID &+= 1
+        consecutiveOffRouteFixes = 0
         isNavigating = false
         dashboard?.isNavigating = false
         isOffRoute = false
@@ -372,37 +386,66 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
         logStore?.record(category: "Nav", message: "Stopped navigation and saved ride summary.")
     }
 
-    private func buildRoute(from origin: MargCoordinate, to destination: MargSavedDestination, isReroute: Bool) async {
-        let route = (try? await mapProvider.calculateRoute(from: origin, to: destination))
-            ?? MargRoutePlan(
-                destinationName: destination.name,
-                destinationCoordinate: destination.coordinate,
-                totalDistanceMeters: 5000,
-                totalDurationSeconds: 420,
-                polyline: [origin, destination.coordinate],
-                steps: [
-                    MargRouteStep(
-                        instruction: "Head toward \(destination.name)",
-                        direction: .straight,
-                        distanceMeters: 5000,
-                        durationSeconds: 420,
-                        coordinate: destination.coordinate
-                    )
-                ]
-            )
+    public nonisolated static func shouldAcceptReroute(requestID: UInt64, latestRequestID: UInt64) -> Bool {
+        requestID == latestRequestID
+    }
 
+    /// Applies a completed route/reroute only if `requestID` matches the latest monotonic request.
+    /// Never overwrites an existing valid route with a hardcoded 5 km straight line on reroute error.
+    @discardableResult
+    public func applyRerouteResult(_ route: MargRoutePlan?, requestID: UInt64) -> Bool {
+        guard Self.shouldAcceptReroute(requestID: requestID, latestRequestID: rerouteRequestID) else {
+            return false
+        }
+        guard let route else {
+            // Preserve last valid activeRoute and keep off-route indicator visible.
+            refreshNavigationSnapshot()
+            return false
+        }
         activeRoute = route
         activeStepIndex = 0
         isOffRoute = false
+        consecutiveOffRouteFixes = 0
         lastSpokenStepIndex = -1
         onRouteChanged?(route)
         refreshNavigationSnapshot()
         speakCurrentStepIfNeeded()
+        return true
+    }
 
-        logStore?.record(
-            category: "Nav",
-            message: "\(isReroute ? "Recalculated" : "Built") OSRM route to \(destination.name) (\(String(format: "%.1f", route.totalDistanceMeters / 1000.0)) km)."
-        )
+    private func buildRoute(
+        from origin: MargCoordinate,
+        to destination: MargSavedDestination,
+        isReroute: Bool,
+        requestID: UInt64,
+        offRouteDistM: Double
+    ) async {
+        let startedAt = Date()
+        let reason = isReroute ? "off_route" : "initial"
+
+        do {
+            let route = try await mapProvider.calculateRoute(from: origin, to: destination)
+            guard !Task.isCancelled else { return }
+            let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000.0)
+            let applied = applyRerouteResult(route, requestID: requestID)
+            DashAuditLogger.shared.log(
+                "REROUTE",
+                "reason=\(reason) offRouteDistM=\(Int(offRouteDistM)) reqId=\(requestID) finishedInMs=\(elapsedMs) result=\(applied ? "applied(\(route.polyline.count)pts)" : "stale_discarded")"
+            )
+            if applied {
+                logStore?.record(
+                    category: "Nav",
+                    message: "\(isReroute ? "Recalculated" : "Built") route to \(destination.name) (\(String(format: "%.1f", route.totalDistanceMeters / 1000.0)) km)."
+                )
+            }
+        } catch {
+            let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000.0)
+            DashAuditLogger.shared.log(
+                "REROUTE",
+                "reason=\(reason) offRouteDistM=\(Int(offRouteDistM)) reqId=\(requestID) finishedInMs=\(elapsedMs) result=error(\(error.localizedDescription)) preservedLastRoute=\(activeRoute != nil)"
+            )
+            _ = applyRerouteResult(nil, requestID: requestID)
+        }
     }
 
     private func processLocationUpdate(_ location: CLLocation) {
@@ -421,6 +464,18 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
                 smoothedHeadingDegrees = location.course.truncatingRemainder(dividingBy: 360.0)
                 hasValidHeading = true
             }
+        }
+
+        if Date().timeIntervalSince(lastHeadingLogAt) >= 1.0 {
+            lastHeadingLogAt = Date()
+            let coordTag = MargSanitizedLogger.redactCoordinate(
+                lat: location.coordinate.latitude,
+                lon: location.coordinate.longitude
+            )
+            DashAuditLogger.shared.log(
+                "HDG",
+                "loc=\(coordTag) accM=\(Int(location.horizontalAccuracy)) spdMs=\(String(format: "%.1f", max(0, location.speed))) course=\(String(format: "%.1f", location.course)) hdg=\(String(format: "%.1f", smoothedHeadingDegrees))"
+            )
         }
 
         onLocationUpdated?(location)
@@ -454,7 +509,7 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
             if kmh > rideMaxSpeedKmh { rideMaxSpeedKmh = kmh }
         }
 
-        // Advance active step or trigger automatic off-route recalculation (>45m)
+        // Advance active step or trigger automatic off-route recalculation (> 28 m)
         if let route = activeRoute, !route.steps.isEmpty {
             let idx = min(activeStepIndex, route.steps.count - 1)
             let stepCoord = route.steps[idx].coordinate
@@ -464,16 +519,28 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
                 speakCurrentStepIfNeeded()
             }
 
+            // Responsive reroute hysteresis: > 28 m off-route for 2 consecutive valid moving fixes (acc < 25 m, speed > 1.5 m/s), 6 s cooldown.
             let minDistToPolyline = nearestDistanceMeters(from: location, polyline: route.polyline)
-            if minDistToPolyline > 45.0,
-               Date().timeIntervalSince(lastRerouteAt) >= 15.0,
+            let validFix = (location.horizontalAccuracy >= 0 && location.horizontalAccuracy < 25.0 && location.speed > 1.5)
+            if validFix && minDistToPolyline > 28.0 {
+                consecutiveOffRouteFixes += 1
+            } else if minDistToPolyline <= 20.0 {
+                consecutiveOffRouteFixes = 0
+            }
+
+            if consecutiveOffRouteFixes >= 2,
+               Date().timeIntervalSince(lastRerouteAt) >= 6.0,
                let dest = activeDestination {
                 isOffRoute = true
                 lastRerouteAt = Date()
+                consecutiveOffRouteFixes = 0
                 refreshNavigationSnapshot()
                 let origin = MargCoordinate(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
-                Task { [weak self] in
-                    await self?.buildRoute(from: origin, to: dest, isReroute: true)
+                rerouteTask?.cancel()
+                rerouteRequestID &+= 1
+                let reqID = rerouteRequestID
+                rerouteTask = Task { [weak self] in
+                    await self?.buildRoute(from: origin, to: dest, isReroute: true, requestID: reqID, offRouteDistM: minDistToPolyline)
                 }
                 return
             }

@@ -88,41 +88,39 @@ public struct OSRMAndOpenFreeMapProvider: MargMapProviderProtocol {
     public let providerName: String = "OSRM + OpenFreeMap (OSM)"
     public let openFreeMapStyleURL: URL = URL(string: "https://tiles.openfreemap.org/styles/liberty")!
 
-    private static let cellularSession: URLSession = {
-        let cfg = URLSessionConfiguration.default
-        cfg.allowsCellularAccess = true
-        cfg.waitsForConnectivity = false
-        cfg.timeoutIntervalForRequest = 8
-        return URLSession(configuration: cfg)
-    }()
-
     public init() {}
 
     public func calculateRoute(from origin: MargCoordinate, to destination: MargSavedDestination) async throws -> MargRoutePlan {
-        // 1. Primary: Valhalla OSM native Motorcycle profile (`costing: "motorcycle"`) — avoids car-only expressways.
+        // 1. Primary: Valhalla OSM native Motorcycle profile (`costing: "motorcycle"`) over Cellular NWConnection.
         if let motoPlan = await calculateValhallaMotorcycleRoute(from: origin, to: destination) {
             return motoPlan
         }
 
-        // 2. Secondary fallback: OSRM with `exclude=motorway` so 2-wheelers are never routed onto car-only expressways.
+        // 2. Secondary fallback: OSRM with `exclude=motorway` over Cellular NWConnection.
         let urlStr = String(
             format: "https://router.project-osrm.org/route/v1/driving/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true&exclude=motorway",
             origin.longitude, origin.latitude,
             destination.coordinate.longitude, destination.coordinate.latitude
         )
         guard let url = URL(string: urlStr) else {
-            return Self.fallbackDirectRoute(from: origin, to: destination)
+            throw CellularHTTPError.invalidURL
         }
 
         do {
-            var req = URLRequest(url: url)
-            req.timeoutInterval = 8
-            req.setValue("Marg-Saarathi-iOS/2.0", forHTTPHeaderField: "User-Agent")
-            let (data, _) = try await Self.cellularSession.data(for: req)
-            let decoded = try JSONDecoder().decode(OSRMRouteResponse.self, from: data)
+            let resp = try await CellularHTTPClient.shared.send(
+                url: url,
+                method: "GET",
+                headers: ["User-Agent": OSMConfig.userAgent, "Accept": "application/json"],
+                timeout: 4.5
+            )
+            guard (200...299).contains(resp.statusCode) else {
+                DashAuditLogger.shared.log("OSRM", "Route HTTP \(resp.statusCode) for \(destination.name)")
+                throw CellularHTTPError.network("osrm_http_\(resp.statusCode)")
+            }
+            let decoded = try JSONDecoder().decode(OSRMRouteResponse.self, from: resp.body)
             guard let route = decoded.routes.first else {
-                DashAuditLogger.shared.log("OSRM", "Empty route response; falling back to direct bearing.")
-                return Self.fallbackDirectRoute(from: origin, to: destination)
+                DashAuditLogger.shared.log("OSRM", "Empty OSRM route response for \(destination.name)")
+                throw CellularHTTPError.network("osrm_empty_routes")
             }
 
             let poly: [MargCoordinate] = route.geometry.coordinates.compactMap { pair in
@@ -166,12 +164,12 @@ public struct OSRMAndOpenFreeMapProvider: MargMapProviderProtocol {
                 steps: steps
             )
         } catch {
-            DashAuditLogger.shared.log("OSRM", "Route fetch failed (\(error.localizedDescription)); using direct fallback.")
-            return Self.fallbackDirectRoute(from: origin, to: destination)
+            DashAuditLogger.shared.log("OSRM", "Route fetch failed (\(error.localizedDescription))")
+            throw error
         }
     }
 
-    /// Queries FOSSGIS Valhalla OSM with native `"costing": "motorcycle"` (zero API key).
+    /// Queries FOSSGIS Valhalla OSM with native `"costing": "motorcycle"` over Cellular NWConnection.
     private func calculateValhallaMotorcycleRoute(from origin: MargCoordinate, to destination: MargSavedDestination) async -> MargRoutePlan? {
         guard let url = URL(string: "https://valhalla1.openstreetmap.de/route") else { return nil }
         let body: [String: Any] = [
@@ -191,20 +189,23 @@ public struct OSRMAndOpenFreeMapProvider: MargMapProviderProtocol {
         ]
         guard let jsonBody = try? JSONSerialization.data(withJSONObject: body) else { return nil }
 
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.httpBody = jsonBody
-        req.timeoutInterval = 8
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Marg-Saarathi-iOS/2.1", forHTTPHeaderField: "User-Agent")
-
         do {
-            let (data, response) = try await Self.cellularSession.data(for: req)
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                DashAuditLogger.shared.log("NAV", "Valhalla motorcycle HTTP \(http.statusCode); falling back to OSRM exclude=motorway.")
+            let resp = try await CellularHTTPClient.shared.send(
+                url: url,
+                method: "POST",
+                headers: [
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "User-Agent": OSMConfig.userAgent
+                ],
+                body: jsonBody,
+                timeout: 4.5
+            )
+            guard (200...299).contains(resp.statusCode) else {
+                DashAuditLogger.shared.log("NAV", "Valhalla motorcycle HTTP \(resp.statusCode); falling back to OSRM exclude=motorway.")
                 return nil
             }
-            let decoded = try JSONDecoder().decode(ValhallaRouteResponse.self, from: data)
+            let decoded = try JSONDecoder().decode(ValhallaRouteResponse.self, from: resp.body)
             guard let leg = decoded.trip.legs.first else { return nil }
 
             let poly = Self.decodePolyline6(leg.shape)
@@ -326,25 +327,32 @@ public struct OSRMAndOpenFreeMapProvider: MargMapProviderProtocol {
             return []
         }
 
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 8
-        req.setValue("Marg-Saarathi-iOS/2.0", forHTTPHeaderField: "User-Agent")
-
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let items = try? JSONDecoder().decode([NominatimItem].self, from: data) else {
-            return []
-        }
-
-        return items.compactMap { item in
-            guard let lat = Double(item.lat), let lon = Double(item.lon) else { return nil }
-            let parts = item.displayName.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            let title = parts.first ?? item.displayName
-            let subtitle = parts.dropFirst().prefix(2).joined(separator: ", ")
-            return MargSearchResult(
-                title: title,
-                subtitle: subtitle,
-                coordinate: MargCoordinate(latitude: lat, longitude: lon)
+        do {
+            let resp = try await CellularHTTPClient.shared.send(
+                url: url,
+                method: "GET",
+                headers: ["User-Agent": OSMConfig.userAgent, "Accept": "application/json"],
+                timeout: 4.5
             )
+            guard (200...299).contains(resp.statusCode) else {
+                DashAuditLogger.shared.log("GEO", "Nominatim HTTP \(resp.statusCode) for query=\(trimmed)")
+                return []
+            }
+            let items = try JSONDecoder().decode([NominatimItem].self, from: resp.body)
+            return items.compactMap { item in
+                guard let lat = Double(item.lat), let lon = Double(item.lon) else { return nil }
+                let parts = item.displayName.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                let title = parts.first ?? item.displayName
+                let subtitle = parts.dropFirst().prefix(2).joined(separator: ", ")
+                return MargSearchResult(
+                    title: title,
+                    subtitle: subtitle,
+                    coordinate: MargCoordinate(latitude: lat, longitude: lon)
+                )
+            }
+        } catch {
+            DashAuditLogger.shared.log("GEO", "Nominatim search failed: \(error.localizedDescription)")
+            return []
         }
     }
 
@@ -487,6 +495,7 @@ public struct AppleMapsProvider: MargMapProviderProtocol {
                 steps: steps
             )
         } catch {
+            DashAuditLogger.shared.log("NAV", "Apple MKDirections failed (\(error.localizedDescription)); falling back to Valhalla/OSRM.")
             return try await OSRMAndOpenFreeMapProvider().calculateRoute(from: origin, to: destination)
         }
     }

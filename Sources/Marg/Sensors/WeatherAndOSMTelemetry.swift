@@ -44,18 +44,35 @@ public final class MargWeatherProvider: ObservableObject {
         guard let url = URL(string: urlStr) else { return }
 
         Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  let payload = try? JSONDecoder().decode(OpenMeteoResponse.self, from: data) else { return }
-            let next = MargWeatherSnapshot(
-                temperatureC: payload.current.temperature2m,
-                conditionLabel: Self.wmoDescription(payload.current.weatherCode),
-                windSpeedKmh: payload.current.windSpeed10m,
-                rainChancePercent: payload.hourly?.precipitationProbability?.first ?? 0,
-                uvIndex: payload.hourly?.uvIndex?.first ?? 0,
-                updatedAt: Date()
-            )
-            await MainActor.run { [weak self] in
-                self?.weather = next
+            do {
+                let response = try await CellularHTTPClient.shared.send(
+                    url: url,
+                    method: "GET",
+                    headers: ["User-Agent": OSMConfig.userAgent],
+                    timeoutSeconds: 6.0
+                )
+                guard response.statusCode == 200 else {
+                    DashAuditLogger.shared.log("WX", "open_meteo status=\(response.statusCode)")
+                    return
+                }
+                let payload = try JSONDecoder().decode(OpenMeteoResponse.self, from: response.body)
+                let next = MargWeatherSnapshot(
+                    temperatureC: payload.current.temperature2m,
+                    conditionLabel: Self.wmoDescription(payload.current.weatherCode),
+                    windSpeedKmh: payload.current.windSpeed10m,
+                    rainChancePercent: payload.hourly?.precipitationProbability?.first ?? 0,
+                    uvIndex: payload.hourly?.uvIndex?.first ?? 0,
+                    updatedAt: Date()
+                )
+                await MainActor.run { [weak self] in
+                    self?.weather = next
+                }
+                DashAuditLogger.shared.log(
+                    "WX",
+                    "open_meteo ok tempC=\(String(format: "%.1f", next.temperatureC)) cond=\(next.conditionLabel)"
+                )
+            } catch {
+                DashAuditLogger.shared.log("WX", "open_meteo err=\(error.localizedDescription)")
             }
         }
     }
@@ -178,51 +195,70 @@ public final class OSMTelemetryEnricher: ObservableObject {
         out tags center 10;
         """
         guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.httpBody = ("data=" + (query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")).data(using: .utf8)
+        let formBody = ("data=" + (query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")).data(using: .utf8)
 
         Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(for: req),
-                  let parsed = try? JSONDecoder().decode(OverpassResponse.self, from: data) else { return }
-            var limit: Int?
-            var surface: String?
-            var roadName: String?
-            var fuelName: String?
-            var detectedAlert: TFTRoadHazardAlert?
+            do {
+                let response = try await CellularHTTPClient.shared.send(
+                    url: url,
+                    method: "POST",
+                    headers: [
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "User-Agent": OSMConfig.userAgent
+                    ],
+                    body: formBody,
+                    timeoutSeconds: 8.0
+                )
+                guard response.statusCode == 200 else {
+                    DashAuditLogger.shared.log("GEO", "overpass status=\(response.statusCode)")
+                    return
+                }
+                let parsed = try JSONDecoder().decode(OverpassResponse.self, from: response.body)
+                var limit: Int?
+                var surface: String?
+                var roadName: String?
+                var fuelName: String?
+                var detectedAlert: TFTRoadHazardAlert?
 
-            for el in parsed.elements {
-                guard let tags = el.tags else { continue }
-                if let ms = tags["maxspeed"], let digits = Int(ms.prefix(while: \.isNumber)) {
-                    limit = digits
+                for el in parsed.elements {
+                    guard let tags = el.tags else { continue }
+                    if let ms = tags["maxspeed"], let digits = Int(ms.prefix(while: \.isNumber)) {
+                        limit = digits
+                    }
+                    if let sf = tags["surface"] {
+                        surface = sf.capitalized
+                    }
+                    if let rn = tags["name"], tags["highway"] != nil {
+                        roadName = rn
+                    }
+                    if tags["amenity"] == "fuel", fuelName == nil {
+                        fuelName = tags["name"] ?? "Fuel Nearby (OSM)"
+                    }
+                    if tags["highway"] == "speed_camera" {
+                        let camLimit = tags["maxspeed"].flatMap { Int($0.prefix(while: \.isNumber)) }
+                        let label = camLimit.map { "Speed Camera • \($0) km/h" } ?? "Speed Camera Ahead"
+                        detectedAlert = TFTRoadHazardAlert(kind: .speedCamera, label: label, distanceMeters: 350, speedLimitKmh: camLimit)
+                    } else if tags["traffic_calming"] != nil, detectedAlert == nil {
+                        detectedAlert = TFTRoadHazardAlert(kind: .speedBump, label: "Speed Bump Ahead", distanceMeters: 180)
+                    }
                 }
-                if let sf = tags["surface"] {
-                    surface = sf.capitalized
-                }
-                if let rn = tags["name"], tags["highway"] != nil {
-                    roadName = rn
-                }
-                if tags["amenity"] == "fuel", fuelName == nil {
-                    fuelName = tags["name"] ?? "Fuel Nearby (OSM)"
-                }
-                if tags["highway"] == "speed_camera" {
-                    let camLimit = tags["maxspeed"].flatMap { Int($0.prefix(while: \.isNumber)) }
-                    let label = camLimit.map { "Speed Camera • \($0) km/h" } ?? "Speed Camera Ahead"
-                    detectedAlert = TFTRoadHazardAlert(kind: .speedCamera, label: label, distanceMeters: 350, speedLimitKmh: camLimit)
-                } else if tags["traffic_calming"] != nil, detectedAlert == nil {
-                    detectedAlert = TFTRoadHazardAlert(kind: .speedBump, label: "Speed Bump Ahead", distanceMeters: 180)
-                }
-            }
 
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                var next = self.roadTelemetry
-                if let limit { next.postedSpeedLimitKmh = limit }
-                if let surface { next.roadSurface = surface }
-                if let roadName { next.roadName = roadName }
-                if let fuelName { next.nearestFuelLabel = fuelName }
-                next.activeHazardAlert = detectedAlert
-                self.roadTelemetry = next
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    var next = self.roadTelemetry
+                    if let limit { next.postedSpeedLimitKmh = limit }
+                    if let surface { next.roadSurface = surface }
+                    if let roadName { next.roadName = roadName }
+                    if let fuelName { next.nearestFuelLabel = fuelName }
+                    next.activeHazardAlert = detectedAlert
+                    self.roadTelemetry = next
+                }
+                DashAuditLogger.shared.log(
+                    "GEO",
+                    "overpass ok elements=\(parsed.elements.count) limit=\(limit.map(String.init) ?? "nil") road=\(roadName ?? "nil")"
+                )
+            } catch {
+                DashAuditLogger.shared.log("GEO", "overpass err=\(error.localizedDescription)")
             }
         }
     }

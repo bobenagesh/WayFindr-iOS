@@ -2,14 +2,8 @@
 //  MapKitDashSnapshotProvider.swift
 //  Marg (Saarathi — Royal Enfield Tripper Dash & Apple CarPlay Companion)
 //
-//  Native Apple MapKit (`MKMapSnapshotter`) basemap provider for the 526x300
-//  Himalayan 450 Tripper Dash stream.
-//  - RAM-only single active snapshot (NO disk cache, NO route prefetch).
-//  - Dynamically sized square snapshot (~660x660 pt at scale 1.0) covering the
-//    rotated 526x300 frame around the lowered rider anchor (263, 195).
-//  - Never crops, masks, blurs, or hides Apple's baked-in corner watermark.
-//  - Short timeout with clean fallback to the 100 m grid + offlineHint log on
-//    offline `RE_*` Wi-Fi without a blank-Router manual IP.
+//  RAM-only native Apple MapKit snapshot layer for the 526x300 dash canvas.
+//  Uses system networking (no NWConnection cellular pinning) and zero disk persistence / prefetch.
 //
 
 import CoreGraphics
@@ -18,294 +12,256 @@ import Foundation
 import MapKit
 import UIKit
 
-public struct MapKitSnapshotEntry: @unchecked Sendable {
-    public let image: CGImage
-    public let center: MargCoordinate
-    public let metersPerPx: Double
-    public let sidePx: CGFloat
-    public let kind: DashBasemapKind
-}
+public struct SnapshotCornerVisibility: Equatable, Sendable {
+    public let headingDeg: Double
+    public let cornersInCanvas: Int
+    public let cornersInEstimatedBezel: Int
 
-public struct MapKitCornerVisibility: Equatable, Sendable {
-    public let headingDegrees: Double
-    public let bottomLeftInRect: Bool
-    public let bottomRightInRect: Bool
-    public let bottomLeftInBezel: Bool
-    public let bottomRightInBezel: Bool
-
-    public var anyBottomCornerVisibleInBezel: Bool {
-        bottomLeftInBezel || bottomRightInBezel
+    public init(headingDeg: Double, cornersInCanvas: Int, cornersInEstimatedBezel: Int) {
+        self.headingDeg = headingDeg
+        self.cornersInCanvas = cornersInCanvas
+        self.cornersInEstimatedBezel = cornersInEstimatedBezel
     }
 }
 
-public struct MapKitSnapshotStats: Equatable, Sendable {
-    public var ok: Int = 0
-    public var fail: Int = 0
-    public var active: Int = 0
-    public var lastErr: String = "none"
-}
-
 public final class MapKitDashSnapshotProvider: @unchecked Sendable {
-    private let lock = NSLock()
-    private let snapshotQueue = DispatchQueue(label: "com.marg.basemap.mapkit", qos: .utility)
+    private let queue = DispatchQueue(label: "com.saarathi.mapkit.snapshot", qos: .userInitiated)
+    private let refreshDistanceMeters: CLLocationDistance
+    private let timeoutSeconds: TimeInterval
+    private let logHandler: @Sendable (String) -> Void
 
-    private var cachedEntry: MapKitSnapshotEntry?
     private var activeSnapshotter: MKMapSnapshotter?
-    private var activeTimeoutTask: Task<Void, Never>?
+    private var timeoutWork: DispatchWorkItem?
     private var generationID: UInt64 = 0
-    private var hasLoggedCornerVisibility: Bool = false
-    private var stats = MapKitSnapshotStats()
 
-    public init() {}
+    // RAM-only temporary cache (no disk write, no prefetch)
+    private var cachedImage: UIImage?
+    private var cachedCenter: CLLocationCoordinate2D?
+    private var cachedMetersPerPx: Double = 0
+    private var cachedIsDark: Bool = true
+    private var lastError: String = "none"
+    private var lastLogAt = Date.distantPast
+    private var didLogCornerVisibility = false
 
-    // MARK: - Pure Geometry Helpers (Unit-Tested)
+    public init(
+        refreshDistanceMeters: CLLocationDistance = 180,
+        timeoutSeconds: TimeInterval = 6.0,
+        logHandler: @escaping @Sendable (String) -> Void = { DashAuditLogger.shared.log("MAP", $0) }
+    ) {
+        self.refreshDistanceMeters = refreshDistanceMeters
+        self.timeoutSeconds = timeoutSeconds
+        self.logHandler = logHandler
+    }
 
-    /// Computes the minimum square snapshot side (rounded up to a clean multiple of 10 pt)
-    /// so rotating around `anchor` covers all 4 corners of `canvasSize` at any heading.
-    public static func minimumSnapshotSquareSide(
-        canvasSize: CGSize = CGSize(width: 526, height: 300),
-        anchor: CGPoint = CGPoint(x: 263, y: 195)
-    ) -> CGFloat {
+    /// Minimum square snapshot size covering every corner of `canvasSize` rotated around `anchor`.
+    /// For 526x300 and anchor (263, 195), returns ~660 pt.
+    public static func requiredSquareSizePt(canvasSize: CGSize, anchor: CGPoint) -> CGFloat {
         let corners = [
             CGPoint(x: 0, y: 0),
             CGPoint(x: canvasSize.width, y: 0),
             CGPoint(x: 0, y: canvasSize.height),
             CGPoint(x: canvasSize.width, y: canvasSize.height)
         ]
-        var maxRadius: CGFloat = 0
-        for c in corners {
-            let r = hypot(c.x - anchor.x, c.y - anchor.y)
-            if r > maxRadius { maxRadius = r }
-        }
-        let rawSide = maxRadius * 2.0
-        return ceil(rawSide / 10.0) * 10.0 // For (263,195) in 526x300: 2*327.4 = 654.8 -> 660 pt
+        let maxDist = corners.map { hypot($0.x - anchor.x, $0.y - anchor.y) }.max() ?? 330
+        let raw = ceil(maxDist * 2.0) + 4.0
+        return raw.truncatingRemainder(dividingBy: 2.0) == 0 ? raw : raw + 1.0
     }
 
-    /// Evaluates whether the rotated square snapshot's bottom-left & bottom-right corners
-    /// (where Apple's baked-in attribution watermark sits) remain inside `canvasSize` and the
-    /// round Himalayan 450 upper dome bezel (`center=(263, 263), radius=254`).
-    public static func rotatedCornerVisibility(
-        snapshotSide: CGFloat = 660,
-        anchor: CGPoint = CGPoint(x: 263, y: 195),
-        canvasSize: CGSize = CGSize(width: 526, height: 300),
-        bezelCenter: CGPoint = CGPoint(x: 263, y: 263),
-        bezelRadius: CGFloat = 254,
-        headingDegrees: Double
-    ) -> MapKitCornerVisibility {
-        let half = snapshotSide / 2.0
-        // Positive clockwise heading rotates the snapshot counter-clockwise on screen (-headingRad in UIKit coords).
-        let rad = CGFloat(-headingDegrees * .pi / 180.0)
-        let cosA = cos(rad)
-        let sinA = sin(rad)
-
-        func rotateLocal(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint {
-            CGPoint(
-                x: anchor.x + dx * cosA - dy * sinA,
-                y: anchor.y + dx * sinA + dy * cosA
-            )
-        }
-
-        // Bottom-left and bottom-right corners (inset 12 px for logo centroid).
-        let bl = rotateLocal(-half + 12, half - 12)
-        let br = rotateLocal(half - 12, half - 12)
+    /// Geometry check showing whether rotated snapshot corners stay inside the 526x300 canvas / estimated round bezel.
+    public static func cornerVisibilityReport(
+        squareSizePt: CGFloat,
+        canvasSize: CGSize,
+        anchor: CGPoint,
+        headings: [Double] = [0, 45, 90, 180, 270],
+        estimatedBezelCenter: CGPoint = CGPoint(x: 263, y: 235),
+        estimatedBezelRadius: CGFloat = 263
+    ) -> [SnapshotCornerVisibility] {
+        let half = squareSizePt / 2.0
         let rect = CGRect(origin: .zero, size: canvasSize)
+        let localCorners = [
+            CGPoint(x: -half, y: -half),
+            CGPoint(x: half, y: -half),
+            CGPoint(x: -half, y: half),
+            CGPoint(x: half, y: half)
+        ]
 
-        func inBezel(_ p: CGPoint) -> Bool {
-            rect.contains(p) && hypot(p.x - bezelCenter.x, p.y - bezelCenter.y) <= bezelRadius
+        return headings.map { deg in
+            let rad = CGFloat(-deg * .pi / 180.0)
+            let cosA = cos(rad)
+            let sinA = sin(rad)
+            var inCanvas = 0
+            var inBezel = 0
+
+            for pt in localCorners {
+                let rx = anchor.x + pt.x * cosA - pt.y * sinA
+                let ry = anchor.y + pt.x * sinA + pt.y * cosA
+                if rect.contains(CGPoint(x: rx, y: ry)) { inCanvas += 1 }
+                if hypot(rx - estimatedBezelCenter.x, ry - estimatedBezelCenter.y) <= estimatedBezelRadius {
+                    inBezel += 1
+                }
+            }
+            return SnapshotCornerVisibility(headingDeg: deg, cornersInCanvas: inCanvas, cornersInEstimatedBezel: inBezel)
         }
-
-        return MapKitCornerVisibility(
-            headingDegrees: headingDegrees,
-            bottomLeftInRect: rect.contains(bl),
-            bottomRightInRect: rect.contains(br),
-            bottomLeftInBezel: inBezel(bl),
-            bottomRightInBezel: inBezel(br)
-        )
-    }
-
-    /// Returns true if the cached snapshot needs a refresh (>= 160 m displacement, >= 20% scale delta, or style change).
-    public static func needsRefresh(
-        cachedCenter: MargCoordinate?,
-        cachedMetersPerPx: Double?,
-        cachedKind: DashBasemapKind?,
-        rider: MargCoordinate,
-        metersPerPx: Double,
-        kind: DashBasemapKind,
-        displacementThresholdM: Double = 160.0
-    ) -> Bool {
-        guard let cCenter = cachedCenter, let cMpp = cachedMetersPerPx, let cKind = cachedKind else {
-            return true
-        }
-        if cKind != kind { return true }
-        if abs(metersPerPx - cMpp) / max(0.1, cMpp) >= 0.20 { return true }
-        let cosLat = cos(rider.latitude * .pi / 180.0)
-        let dy = (rider.latitude - cCenter.latitude) * 111_132.92
-        let dx = (rider.longitude - cCenter.longitude) * 111_412.84 * cosLat
-        return hypot(dx, dy) >= displacementThresholdM
-    }
-
-    // MARK: - Snapshot Access & Refresh
-
-    public func currentSnapshot(
-        for rider: MargCoordinate,
-        metersPerPx: Double,
-        kind: DashBasemapKind,
-        canvasSize: CGSize = CGSize(width: 526, height: 300),
-        anchor: CGPoint = CGPoint(x: 263, y: 195)
-    ) -> MapKitSnapshotEntry? {
-        guard kind.isMapKit else { return nil }
-
-        lock.lock()
-        let entry = cachedEntry
-        let shouldLogCorners = !hasLoggedCornerVisibility
-        if shouldLogCorners { hasLoggedCornerVisibility = true }
-        let alreadyInFlight = (activeSnapshotter != nil)
-        lock.unlock()
-
-        if shouldLogCorners {
-            let side = Self.minimumSnapshotSquareSide(canvasSize: canvasSize, anchor: anchor)
-            let summary = [0.0, 45.0, 90.0, 180.0, 270.0].map { hdg -> String in
-                let v = Self.rotatedCornerVisibility(snapshotSide: side, anchor: anchor, canvasSize: canvasSize, headingDegrees: hdg)
-                return "\(Int(hdg))°=\(v.anyBottomCornerVisibleInBezel ? "in" : "off")"
-            }.joined(separator: ",")
-            DashAuditLogger.shared.log("MAP", "provider=mapkit side=\(Int(side))px cornerVisibility[\(summary)]")
-        }
-
-        let refreshNeeded = Self.needsRefresh(
-            cachedCenter: entry?.center,
-            cachedMetersPerPx: entry?.metersPerPx,
-            cachedKind: entry?.kind,
-            rider: rider,
-            metersPerPx: metersPerPx,
-            kind: kind
-        )
-
-        if refreshNeeded && !alreadyInFlight {
-            requestSnapshot(center: rider, metersPerPx: metersPerPx, kind: kind, canvasSize: canvasSize, anchor: anchor)
-        }
-
-        return (entry?.kind == kind) ? entry : nil
     }
 
     public func cancelAll() {
-        lock.lock()
-        generationID &+= 1
-        let snap = activeSnapshotter
-        activeSnapshotter = nil
-        activeTimeoutTask?.cancel()
-        activeTimeoutTask = nil
-        stats.active = 0
-        lock.unlock()
-        snap?.cancel()
+        queue.async { [weak self] in
+            self?.cancelLocked()
+            self?.cachedImage = nil
+            self?.cachedCenter = nil
+            self?.cachedMetersPerPx = 0
+        }
     }
 
-    public func snapshotStats() -> MapKitSnapshotStats {
-        lock.lock()
-        let s = stats
-        lock.unlock()
-        return s
+    /// Draws the cached RAM-only MapKit square rotated heading-up around `anchor` (inside top-left flipped CGContext).
+    /// Returns true if a snapshot image was drawn; false falls back cleanly to the 100 m grid.
+    @discardableResult
+    public func drawSnapshotHeadingUp(
+        in context: CGContext,
+        riderCoordinate: CLLocationCoordinate2D,
+        headingDeg: Double,
+        targetMetersPerPx: Double,
+        isDark: Bool,
+        canvasSize: CGSize,
+        anchor: CGPoint
+    ) -> Bool {
+        let squarePt = Self.requiredSquareSizePt(canvasSize: canvasSize, anchor: anchor)
+        var snapshotToDraw: (image: UIImage, center: CLLocationCoordinate2D, metersPerPx: Double)?
+        var shouldRefresh = false
+        var shouldLogCorners = false
+
+        queue.sync {
+            if !didLogCornerVisibility {
+                didLogCornerVisibility = true
+                shouldLogCorners = true
+            }
+            if let img = cachedImage, let center = cachedCenter, cachedMetersPerPx > 0 {
+                snapshotToDraw = (img, center, cachedMetersPerPx)
+                let moved = CLLocation(latitude: center.latitude, longitude: center.longitude)
+                    .distance(from: CLLocation(latitude: riderCoordinate.latitude, longitude: riderCoordinate.longitude))
+                let zoomDelta = abs(targetMetersPerPx - cachedMetersPerPx) / cachedMetersPerPx
+                shouldRefresh = (moved >= refreshDistanceMeters) || (zoomDelta > 0.15) || (cachedIsDark != isDark)
+            } else {
+                shouldRefresh = true
+            }
+        }
+
+        if shouldLogCorners {
+            let report = Self.cornerVisibilityReport(squareSizePt: squarePt, canvasSize: canvasSize, anchor: anchor)
+                .map { "\(Int($0.headingDeg))d:canvas=\($0.cornersInCanvas)/4,bezel=\($0.cornersInEstimatedBezel)/4" }
+                .joined(separator: " ")
+            logHandler("provider=mapkit_\(isDark ? "dark" : "light") squarePt=\(Int(squarePt)) cornerVisibility=[\(report)]")
+        }
+
+        if shouldRefresh {
+            requestSnapshot(center: riderCoordinate, targetMetersPerPx: targetMetersPerPx, isDark: isDark, squarePt: squarePt)
+        }
+
+        guard let snap = snapshotToDraw, targetMetersPerPx > 0 else { return false }
+
+        // Shift cached image smoothly as the rider moves up to refreshDistanceMeters before refreshing
+        let latRad = snap.center.latitude * .pi / 180.0
+        let metersPerDegLon = 111_319.49 * cos(latRad)
+        let metersPerDegLat = 111_132.92
+        let offsetX = -(riderCoordinate.longitude - snap.center.longitude) * metersPerDegLon / targetMetersPerPx
+        let offsetY = (riderCoordinate.latitude - snap.center.latitude) * metersPerDegLat / targetMetersPerPx
+
+        let drawScale = snap.metersPerPx / targetMetersPerPx
+        let scaledSize = Double(squarePt) * drawScale
+        let rect = CGRect(
+            x: offsetX - scaledSize / 2.0,
+            y: offsetY - scaledSize / 2.0,
+            width: scaledSize,
+            height: scaledSize
+        )
+
+        context.saveGState()
+        context.clip(to: CGRect(origin: .zero, size: canvasSize))
+        context.translateBy(x: anchor.x, y: anchor.y)
+        context.rotate(by: CGFloat(-headingDeg * .pi / 180.0))
+        UIGraphicsPushContext(context)
+        snap.image.draw(in: rect)
+        UIGraphicsPopContext()
+        context.restoreGState()
+        return true
     }
 
     private func requestSnapshot(
-        center: MargCoordinate,
-        metersPerPx: Double,
-        kind: DashBasemapKind,
-        canvasSize: CGSize,
-        anchor: CGPoint
+        center: CLLocationCoordinate2D,
+        targetMetersPerPx: Double,
+        isDark: Bool,
+        squarePt: CGFloat
     ) {
-        let side = Self.minimumSnapshotSquareSide(canvasSize: canvasSize, anchor: anchor)
-        let spanMeters = Double(side) * max(0.5, metersPerPx)
-
-        let options = MKMapSnapshotter.Options()
-        options.preferredConfiguration = MKStandardMapConfiguration()
-        options.traitCollection = UITraitCollection(
-            userInterfaceStyle: (kind == .appleMapKitLight) ? .light : .dark
-        )
-        options.size = CGSize(width: side, height: side)
-        options.scale = 1.0
-        options.region = MKCoordinateRegion(
-            center: CLLocationCoordinate2D(latitude: center.latitude, longitude: center.longitude),
-            latitudinalMeters: spanMeters,
-            longitudinalMeters: spanMeters
-        )
-
-        let snapshotter = MKMapSnapshotter(options: options)
-
-        lock.lock()
-        generationID &+= 1
-        let myGen = generationID
-        activeSnapshotter?.cancel()
-        activeTimeoutTask?.cancel()
-        activeSnapshotter = snapshotter
-        stats.active = 1
-        lock.unlock()
-
-        // Short 4 s timeout so offline RE_* Wi-Fi without blank-Router manual IP drops cleanly to the 100 m grid.
-        let timeoutTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard !Task.isCancelled, let self else { return }
-            self.handleCompletion(gen: myGen, image: nil, center: center, metersPerPx: metersPerPx, side: side, kind: kind, errorTag: "timeout_4s")
-        }
-
-        lock.lock()
-        if generationID == myGen {
-            activeTimeoutTask = timeoutTask
-        } else {
-            timeoutTask.cancel()
-        }
-        lock.unlock()
-
-        snapshotter.start(with: snapshotQueue) { [weak self] snapshot, error in
+        queue.async { [weak self] in
             guard let self else { return }
-            if let cg = snapshot?.image.cgImage {
-                self.handleCompletion(gen: myGen, image: cg, center: center, metersPerPx: metersPerPx, side: side, kind: kind, errorTag: nil)
-            } else {
-                let tag = error?.localizedDescription ?? "empty_snapshot"
-                self.handleCompletion(gen: myGen, image: nil, center: center, metersPerPx: metersPerPx, side: side, kind: kind, errorTag: tag)
+            guard self.activeSnapshotter == nil else { return }
+
+            self.generationID &+= 1
+            let gen = self.generationID
+
+            let spanMeters = max(50.0, Double(squarePt) * targetMetersPerPx)
+            let options = MKMapSnapshotter.Options()
+            options.region = MKCoordinateRegion(
+                center: center,
+                latitudinalMeters: spanMeters,
+                longitudinalMeters: spanMeters
+            )
+            options.size = CGSize(width: squarePt, height: squarePt)
+            options.scale = 1.0
+            options.preferredConfiguration = MKStandardMapConfiguration()
+            options.traitCollection = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
+
+            let snapshotter = MKMapSnapshotter(options: options)
+            self.activeSnapshotter = snapshotter
+
+            let timeout = DispatchWorkItem { [weak self] in
+                guard let self, self.generationID == gen else { return }
+                self.cancelLocked()
+                self.lastError = "timeout"
+                self.logThrottled("provider=mapkit_\(isDark ? "dark" : "light") mode=mapkit err=timeout offlineHint=set_blank_router_manual_ip_or_use_carto_osm")
+            }
+            self.timeoutWork = timeout
+            self.queue.asyncAfter(deadline: .now() + self.timeoutSeconds, execute: timeout)
+
+            snapshotter.start(with: self.queue) { [weak self] snapshot, error in
+                guard let self, self.generationID == gen else { return }
+                self.timeoutWork?.cancel()
+                self.timeoutWork = nil
+                self.activeSnapshotter = nil
+
+                if let error {
+                    self.lastError = error.localizedDescription
+                    self.logThrottled("provider=mapkit_\(isDark ? "dark" : "light") mode=mapkit err=\(error.localizedDescription) offlineHint=set_blank_router_manual_ip_or_use_carto_osm")
+                    return
+                }
+                guard let snapshot else {
+                    self.lastError = "empty_snapshot"
+                    self.logThrottled("provider=mapkit_\(isDark ? "dark" : "light") mode=mapkit err=empty_snapshot")
+                    return
+                }
+
+                self.cachedImage = snapshot.image
+                self.cachedCenter = center
+                self.cachedMetersPerPx = targetMetersPerPx
+                self.cachedIsDark = isDark
+                self.lastError = "none"
+                self.logThrottled("provider=mapkit_\(isDark ? "dark" : "light") mode=mapkit ok=1 lastErr=none drawn=1")
             }
         }
     }
 
-    private func handleCompletion(
-        gen: UInt64,
-        image: CGImage?,
-        center: MargCoordinate,
-        metersPerPx: Double,
-        side: CGFloat,
-        kind: DashBasemapKind,
-        errorTag: String?
-    ) {
-        lock.lock()
-        guard generationID == gen else {
-            lock.unlock()
-            return
-        }
-        let snap = activeSnapshotter
+    private func cancelLocked() {
+        generationID &+= 1
+        timeoutWork?.cancel()
+        timeoutWork = nil
+        activeSnapshotter?.cancel()
         activeSnapshotter = nil
-        activeTimeoutTask?.cancel()
-        activeTimeoutTask = nil
-        stats.active = 0
+    }
 
-        if let image {
-            cachedEntry = MapKitSnapshotEntry(
-                image: image,
-                center: center,
-                metersPerPx: metersPerPx,
-                sidePx: side,
-                kind: kind
-            )
-            stats.ok += 1
-            stats.lastErr = "none"
-            lock.unlock()
-        } else {
-            stats.fail += 1
-            stats.lastErr = errorTag ?? "unknown"
-            lock.unlock()
-            snap?.cancel()
-            DashAuditLogger.shared.log(
-                "MAP",
-                "provider=mapkit err=\(errorTag ?? "unknown") offlineHint=set_blank_router_manual_ip_or_use_carto_osm"
-            )
-        }
+    private func logThrottled(_ message: String) {
+        let now = Date()
+        guard now.timeIntervalSince(lastLogAt) >= 1.0 else { return }
+        lastLogAt = now
+        logHandler(message)
     }
 }
