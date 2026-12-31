@@ -738,10 +738,6 @@ public final class TFTDisplayEngine: @unchecked Sendable {
     // MARK: 1b. Idle Dash Wallpaper (Clean Photo / Road — Zero Duplicate Speed)
 
     private func drawIdleWallpaperScreen(in ctx: CGContext, fullRect: CGRect, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
-        let usePhotoOverlay = (snapshot.idleWallpaperMode == .customPhoto && snapshot.idleWallpaperCGImage != nil)
-        let primaryText: UIColor = usePhotoOverlay ? .white : palette.primaryText
-        let secondaryText: UIColor = usePhotoOverlay ? UIColor(white: 0.90, alpha: 1) : palette.secondaryText
-
         if snapshot.idleWallpaperMode == .customPhoto, let img = snapshot.idleWallpaperCGImage {
             let imgW = CGFloat(img.width)
             let imgH = CGFloat(img.height)
