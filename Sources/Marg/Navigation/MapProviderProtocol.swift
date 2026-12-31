@@ -88,11 +88,25 @@ public struct OSRMAndOpenFreeMapProvider: MargMapProviderProtocol {
     public let providerName: String = "OSRM + OpenFreeMap (OSM)"
     public let openFreeMapStyleURL: URL = URL(string: "https://tiles.openfreemap.org/styles/liberty")!
 
+    private static let cellularSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.allowsCellularAccess = true
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 8
+        return URLSession(configuration: cfg)
+    }()
+
     public init() {}
 
     public func calculateRoute(from origin: MargCoordinate, to destination: MargSavedDestination) async throws -> MargRoutePlan {
+        // 1. Primary: Valhalla OSM native Motorcycle profile (`costing: "motorcycle"`) — avoids car-only expressways.
+        if let motoPlan = await calculateValhallaMotorcycleRoute(from: origin, to: destination) {
+            return motoPlan
+        }
+
+        // 2. Secondary fallback: OSRM with `exclude=motorway` so 2-wheelers are never routed onto car-only expressways.
         let urlStr = String(
-            format: "https://router.project-osrm.org/route/v1/driving/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true",
+            format: "https://router.project-osrm.org/route/v1/driving/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true&exclude=motorway",
             origin.longitude, origin.latitude,
             destination.coordinate.longitude, destination.coordinate.latitude
         )
@@ -104,9 +118,10 @@ public struct OSRMAndOpenFreeMapProvider: MargMapProviderProtocol {
             var req = URLRequest(url: url)
             req.timeoutInterval = 8
             req.setValue("Marg-Saarathi-iOS/2.0", forHTTPHeaderField: "User-Agent")
-            let (data, _) = try await URLSession.shared.data(for: req)
+            let (data, _) = try await Self.cellularSession.data(for: req)
             let decoded = try JSONDecoder().decode(OSRMRouteResponse.self, from: data)
             guard let route = decoded.routes.first else {
+                DashAuditLogger.shared.log("OSRM", "Empty route response; falling back to direct bearing.")
                 return Self.fallbackDirectRoute(from: origin, to: destination)
             }
 
@@ -151,7 +166,155 @@ public struct OSRMAndOpenFreeMapProvider: MargMapProviderProtocol {
                 steps: steps
             )
         } catch {
+            DashAuditLogger.shared.log("OSRM", "Route fetch failed (\(error.localizedDescription)); using direct fallback.")
             return Self.fallbackDirectRoute(from: origin, to: destination)
+        }
+    }
+
+    /// Queries FOSSGIS Valhalla OSM with native `"costing": "motorcycle"` (zero API key).
+    private func calculateValhallaMotorcycleRoute(from origin: MargCoordinate, to destination: MargSavedDestination) async -> MargRoutePlan? {
+        guard let url = URL(string: "https://valhalla1.openstreetmap.de/route") else { return nil }
+        let body: [String: Any] = [
+            "locations": [
+                ["lat": origin.latitude, "lon": origin.longitude],
+                ["lat": destination.coordinate.latitude, "lon": destination.coordinate.longitude]
+            ],
+            "costing": "motorcycle",
+            "costing_options": [
+                "motorcycle": [
+                    "use_highways": 0.4,
+                    "use_tolls": 0.2
+                ]
+            ],
+            "units": "kilometers",
+            "directions_options": ["language": "en-US"]
+        ]
+        guard let jsonBody = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = jsonBody
+        req.timeoutInterval = 8
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Marg-Saarathi-iOS/2.1", forHTTPHeaderField: "User-Agent")
+
+        do {
+            let (data, response) = try await Self.cellularSession.data(for: req)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                DashAuditLogger.shared.log("NAV", "Valhalla motorcycle HTTP \(http.statusCode); falling back to OSRM exclude=motorway.")
+                return nil
+            }
+            let decoded = try JSONDecoder().decode(ValhallaRouteResponse.self, from: data)
+            guard let leg = decoded.trip.legs.first else { return nil }
+
+            let poly = Self.decodePolyline6(leg.shape)
+            let steps: [MargRouteStep] = leg.maneuvers.compactMap { m in
+                let coord: MargCoordinate
+                if poly.indices.contains(m.beginShapeIndex) {
+                    coord = poly[m.beginShapeIndex]
+                } else {
+                    coord = destination.coordinate
+                }
+                return MargRouteStep(
+                    instruction: m.instruction,
+                    direction: Self.mapValhallaManeuver(m.type),
+                    distanceMeters: max(10, m.length * 1000.0),
+                    durationSeconds: max(1, m.time),
+                    coordinate: coord
+                )
+            }
+            guard !steps.isEmpty else { return nil }
+            DashAuditLogger.shared.log("NAV", "Valhalla motorcycle route OK: \(String(format: "%.1f", decoded.trip.summary.length)) km, \(steps.count) steps, \(poly.count) pts.")
+            return MargRoutePlan(
+                destinationName: destination.name,
+                destinationCoordinate: destination.coordinate,
+                totalDistanceMeters: decoded.trip.summary.length * 1000.0,
+                totalDurationSeconds: decoded.trip.summary.time,
+                polyline: poly.isEmpty ? [origin, destination.coordinate] : poly,
+                steps: steps
+            )
+        } catch {
+            DashAuditLogger.shared.log("NAV", "Valhalla motorcycle unavailable (\(error.localizedDescription)); falling back to OSRM exclude=motorway.")
+            return nil
+        }
+    }
+
+    /// Decodes Valhalla 6-decimal-precision encoded polyline (`1e6` scale).
+    public static func decodePolyline6(_ encoded: String) -> [MargCoordinate] {
+        let bytes = Array(encoded.utf8)
+        var coords: [MargCoordinate] = []
+        var idx = 0
+        var lat = 0
+        var lon = 0
+
+        while idx < bytes.count {
+            var shift = 0
+            var result = 0
+            var b: Int
+            repeat {
+                guard idx < bytes.count else { return coords }
+                b = Int(bytes[idx]) - 63
+                idx += 1
+                result |= (b & 0x1F) << shift
+                shift += 5
+            } while b >= 0x20
+            lat += ((result & 1) != 0) ? ~(result >> 1) : (result >> 1)
+
+            shift = 0
+            result = 0
+            repeat {
+                guard idx < bytes.count else { return coords }
+                b = Int(bytes[idx]) - 63
+                idx += 1
+                result |= (b & 0x1F) << shift
+                shift += 5
+            } while b >= 0x20
+            lon += ((result & 1) != 0) ? ~(result >> 1) : (result >> 1)
+
+            coords.append(MargCoordinate(latitude: Double(lat) / 1_000_000.0, longitude: Double(lon) / 1_000_000.0))
+        }
+        return coords
+    }
+
+    private static func mapValhallaManeuver(_ type: Int) -> TFTManeuverDirection {
+        switch type {
+        case 4, 5, 6: return .arrive
+        case 9, 18, 20, 23: return .slightRight
+        case 10: return .right
+        case 11: return .sharpRight
+        case 12, 13: return .uTurn
+        case 14: return .sharpLeft
+        case 15: return .left
+        case 16, 19, 21, 24: return .slightLeft
+        case 26, 27: return .roundabout
+        default: return .straight
+        }
+    }
+
+    private struct ValhallaRouteResponse: Decodable {
+        let trip: Trip
+        struct Trip: Decodable {
+            let summary: Summary
+            let legs: [Leg]
+        }
+        struct Summary: Decodable {
+            let length: Double // km
+            let time: Double   // seconds
+        }
+        struct Leg: Decodable {
+            let shape: String
+            let maneuvers: [Maneuver]
+        }
+        struct Maneuver: Decodable {
+            let type: Int
+            let instruction: String
+            let length: Double // km
+            let time: Double   // seconds
+            let beginShapeIndex: Int
+            enum CodingKeys: String, CodingKey {
+                case type, instruction, length, time
+                case beginShapeIndex = "begin_shape_index"
+            }
         }
     }
 
@@ -274,7 +437,10 @@ public struct AppleMapsProvider: MargMapProviderProtocol {
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: origin.latitude, longitude: origin.longitude)))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: destination.coordinate.latitude, longitude: destination.coordinate.longitude)))
+        // MapKit has no `.motorcycle` transportType; keep `.automobile` and avoid car-only tolls/expressways by default.
         request.transportType = .automobile
+        request.tollPreference = .avoid
+        request.highwayPreference = .avoid
 
         do {
             let directions = MKDirections(request: request)

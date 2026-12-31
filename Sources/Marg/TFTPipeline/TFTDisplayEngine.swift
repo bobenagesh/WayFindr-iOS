@@ -341,25 +341,25 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         }
     }
 
-    // MARK: 0. Dash Menu Drawer (Opened via LHS Handlebar Home Button)
+    // MARK: 0. Dash Menu Drawer (Opened via LHS Handlebar Home Button — High-Contrast Daylight 2x3 Grid)
 
     private func drawMenuDrawerScreen(in ctx: CGContext, fullRect: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
         let screens = TripperDashScreen.allCases
         drawText(
             "MENU  •  SELECT FUNCTION",
-            in: CGRect(x: 0, y: 24, width: fullRect.width, height: 16),
-            font: MargTypography.uiPoppins(10.5, weight: .bold),
-            color: palette.accentBlue,
+            in: CGRect(x: 0, y: 20, width: fullRect.width, height: 18),
+            font: MargTypography.uiPoppins(12, weight: .bold),
+            color: UIColor(red: 0.49, green: 0.83, blue: 0.99, alpha: 1.0),
             alignment: .center
         )
 
         let tileW: CGFloat = 104
-        let tileH: CGFloat = 56
+        let tileH: CGFloat = 62
         let gapX: CGFloat = 10
-        let gapY: CGFloat = 10
+        let gapY: CGFloat = 12
         let totalW = tileW * 3 + gapX * 2
         let startX = (fullRect.width - totalW) / 2.0
-        let startY: CGFloat = 68
+        let startY: CGFloat = 58
 
         for (idx, screen) in screens.enumerated() {
             let col = idx % 3
@@ -371,17 +371,26 @@ public final class TFTDisplayEngine: @unchecked Sendable {
                 height: tileH
             )
             let isSelected = (idx == snapshot.menuCursorIndex)
-            let bg = isSelected ? palette.accentBlue.withAlphaComponent(0.32) : palette.cardFill
-            fillRoundedRect(ctx, rect: rect, radius: 13, color: bg)
-            if isSelected {
-                ctx.setStrokeColor(palette.accentBlue.cgColor)
-                ctx.setLineWidth(2.0)
-                ctx.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 13).cgPath)
-                ctx.strokePath()
-            }
+            let bg = isSelected
+                ? palette.accentBlue.withAlphaComponent(0.36)
+                : UIColor(white: 1.0, alpha: snapshot.isLightTheme ? 0.12 : 0.14)
+            fillRoundedRect(ctx, rect: rect, radius: 14, color: bg)
+            ctx.setStrokeColor((isSelected ? palette.accentBlue : UIColor.white.withAlphaComponent(0.18)).cgColor)
+            ctx.setLineWidth(isSelected ? 2.4 : 1.0)
+            ctx.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 14).cgPath)
+            ctx.strokePath()
+
+            // Crisp monochrome icon above label for fast daylight glanceability
+            drawText(
+                menuIconGlyph(for: screen),
+                in: CGRect(x: rect.minX + 4, y: rect.minY + 9, width: rect.width - 8, height: 22),
+                font: MargTypography.uiPoppins(18, weight: .bold),
+                color: isSelected ? .white : UIColor(white: 0.92, alpha: 1.0),
+                alignment: .center
+            )
             drawText(
                 screen.rawValue,
-                in: CGRect(x: rect.minX + 4, y: rect.midY - 9, width: rect.width - 8, height: 18),
+                in: CGRect(x: rect.minX + 4, y: rect.minY + 35, width: rect.width - 8, height: 18),
                 font: MargTypography.uiPoppins(12.5, weight: .bold),
                 color: palette.primaryText,
                 alignment: .center
@@ -389,11 +398,44 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         }
 
         drawText(
-            "Arrows: Move  •  Center: Open  •  Home: Nav",
-            in: CGRect(x: 40, y: fullRect.maxY - 34, width: fullRect.width - 80, height: 16),
-            font: MargTypography.uiPoppins(10, weight: .medium),
-            color: palette.mutedText,
+            "Arrows: Move  •  Center: Open  •  Home: Close",
+            in: CGRect(x: 32, y: fullRect.maxY - 36, width: fullRect.width - 64, height: 18),
+            font: MargTypography.uiPoppins(11, weight: .semibold),
+            color: UIColor(white: 0.88, alpha: 1.0),
             alignment: .center
+        )
+    }
+
+    private func menuIconGlyph(for screen: TripperDashScreen) -> String {
+        switch screen {
+        case .navigation: return "➤"
+        case .music:      return "♫"
+        case .phone:      return "☎"
+        case .weather:    return "☀"
+        case .obd:        return "⚙"
+        case .tpms:       return "◎"
+        }
+    }
+
+    /// Pure heading-up coordinate projection (positive clockwise `headingDegrees` rotates world so heading points UP).
+    public nonisolated static func projectHeadingUp(
+        coord: MargCoordinate,
+        rider: MargCoordinate,
+        headingDegrees: Double,
+        anchor: CGPoint,
+        metersPerPx: Double
+    ) -> CGPoint {
+        let cosLat = cos(rider.latitude * .pi / 180.0)
+        let headingRad = headingDegrees * .pi / 180.0
+        let cosH = cos(headingRad)
+        let sinH = sin(headingRad)
+        let eastM = (coord.longitude - rider.longitude) * 111_412.84 * cosLat
+        let northM = (coord.latitude - rider.latitude) * 111_132.92
+        let rx = eastM * cosH - northM * sinH
+        let ry = eastM * sinH + northM * cosH
+        return CGPoint(
+            x: anchor.x + CGFloat(rx / metersPerPx),
+            y: anchor.y - CGFloat(ry / metersPerPx)
         )
     }
 
@@ -447,27 +489,16 @@ public final class TFTDisplayEngine: @unchecked Sendable {
 
         if let rider = nav.riderCoordinate {
             let cosLat = cos(rider.latitude * .pi / 180.0)
-            let headingRad = -nav.headingDegrees * .pi / 180.0
+            let headingRad = nav.headingDegrees * .pi / 180.0 // Positive clockwise bearing brings heading UP
             let cosH = cos(headingRad)
             let sinH = sin(headingRad)
 
-            func project(_ coord: MargCoordinate) -> CGPoint {
-                let eastM = (coord.longitude - rider.longitude) * 111_412.84 * cosLat
-                let northM = (coord.latitude - rider.latitude) * 111_132.92
-                let rx = eastM * cosH - northM * sinH
-                let ry = eastM * sinH + northM * cosH
-                return CGPoint(
-                    x: anchor.x + CGFloat(rx / metersPerPx),
-                    y: anchor.y - CGFloat(ry / metersPerPx)
-                )
-            }
-
-            // World-anchored 100 m reference grid that scrolls smoothly with GPS movement
+            // World-anchored 100 m reference grid that scrolls & rotates smoothly with live GPS movement
             let gridStepM = 100.0
             let baseNorth = floor((rider.latitude * 111_132.92) / gridStepM) * gridStepM
             let baseEast = floor((rider.longitude * 111_412.84 * cosLat) / gridStepM) * gridStepM
-            ctx.setStrokeColor(roadColor.withAlphaComponent(0.55).cgColor)
-            ctx.setLineWidth(1.5)
+            ctx.setStrokeColor(roadColor.withAlphaComponent(0.85).cgColor)
+            ctx.setLineWidth(2.0)
             for k in -6...6 {
                 let eOff = baseEast + Double(k) * gridStepM - rider.longitude * 111_412.84 * cosLat
                 let nOff = baseNorth + Double(k) * gridStepM - rider.latitude * 111_132.92
@@ -497,17 +528,27 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             if nav.routePolyline.count >= 2 {
                 let path = CGMutablePath()
                 for (i, pt) in nav.routePolyline.enumerated() {
-                    let p = project(pt)
+                    let p = Self.projectHeadingUp(
+                        coord: pt,
+                        rider: rider,
+                        headingDegrees: nav.headingDegrees,
+                        anchor: anchor,
+                        metersPerPx: metersPerPx
+                    )
                     if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
                 }
                 ctx.setLineJoin(.round)
                 ctx.setLineCap(.round)
-                ctx.setStrokeColor(routeColor.withAlphaComponent(0.28).cgColor)
-                ctx.setLineWidth(14)
+                ctx.setStrokeColor(routeColor.withAlphaComponent(0.35).cgColor)
+                ctx.setLineWidth(16)
                 ctx.addPath(path)
                 ctx.strokePath()
                 ctx.setStrokeColor(routeColor.cgColor)
-                ctx.setLineWidth(6.5)
+                ctx.setLineWidth(7.5)
+                ctx.addPath(path)
+                ctx.strokePath()
+                ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.75).cgColor)
+                ctx.setLineWidth(2.0)
                 ctx.addPath(path)
                 ctx.strokePath()
             }
@@ -535,37 +576,44 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         }
         ctx.restoreGState()
 
-        // 2. Compact Top Turn Card + OSM Speed Limit Sign + Map Provider Badge (Cleanly Cleared Below RPM Arch)
-        let cardRect = CGRect(x: 124, y: 38, width: 278, height: 50)
-        fillRoundedRect(ctx, rect: cardRect, radius: 16, color: UIColor.black.withAlphaComponent(0.80))
-        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.16).cgColor)
-        ctx.setLineWidth(1.0)
+        // 2. High-Contrast Daylight Top Turn Card + Inset Speed Limit Sign + Active Provider Badge
+        let cardRect = CGRect(x: 118, y: 34, width: 290, height: 54)
+        fillRoundedRect(ctx, rect: cardRect, radius: 16, color: UIColor.black.withAlphaComponent(0.84))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.22).cgColor)
+        ctx.setLineWidth(1.2)
         ctx.addPath(UIBezierPath(roundedRect: cardRect, cornerRadius: 16).cgPath)
         ctx.strokePath()
 
+        // Bold enlarged daylight maneuver arrow
         let arrowText = maneuverArrowGlyph(nav.maneuverDirection)
-        drawText(arrowText, in: CGRect(x: cardRect.minX + 8, y: cardRect.minY + 9, width: 32, height: 32), font: MargTypography.uiPoppins(25, weight: .bold), color: routeColor, alignment: .center)
+        drawText(arrowText, in: CGRect(x: cardRect.minX + 6, y: cardRect.minY + 8, width: 38, height: 38), font: MargTypography.uiPoppins(30, weight: .extrabold), color: .white, alignment: .center)
 
-        let distStr = nav.maneuverDistanceMeters >= 1000
-            ? String(format: "%.1f km", Double(nav.maneuverDistanceMeters) / 1000.0)
-            : "\(nav.maneuverDistanceMeters) m"
-        drawText(distStr, in: CGRect(x: cardRect.minX + 44, y: cardRect.minY + 7, width: 100, height: 20), font: MargTypography.uiPoppins(16, weight: .bold), color: .white, alignment: .left)
+        let distStr: String
+        if nav.isNavigating && nav.maneuverDistanceMeters > 0 {
+            distStr = nav.maneuverDistanceMeters >= 1000
+                ? String(format: "%.1f km", Double(nav.maneuverDistanceMeters) / 1000.0)
+                : "\(nav.maneuverDistanceMeters) m"
+        } else {
+            distStr = nav.riderCoordinate != nil ? "GPS" : "WAIT"
+        }
+        drawText(distStr, in: CGRect(x: cardRect.minX + 46, y: cardRect.minY + 7, width: 92, height: 22), font: MargTypography.uiPoppins(17, weight: .bold), color: .white, alignment: .left)
 
-        // Provider + GPS tag
-        let provName = (snapshot.mapProvider == .appleMaps) ? "Apple Maps" : snapshot.mapProvider.rawValue
-        let provTag = "\(provName) • \(nav.isOffRoute ? "REROUTE" : "GPS")"
-        drawText(provTag, in: CGRect(x: cardRect.minX + 144, y: cardRect.minY + 10, width: 88, height: 14), font: MargTypography.uiPoppins(9.5, weight: .bold), color: nav.isOffRoute ? .systemOrange : UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1), alignment: .right)
+        // Crisp high-contrast provider pill (matches active map provider)
+        let provName = snapshot.mapProvider.displayTitle
+        let provTag = nav.isOffRoute ? "REROUTE" : provName
+        let provColor: UIColor = nav.isOffRoute ? .systemOrange : UIColor(red: 0.29, green: 0.87, blue: 0.50, alpha: 1.0)
+        drawText(provTag, in: CGRect(x: cardRect.minX + 138, y: cardRect.minY + 10, width: 102, height: 15), font: MargTypography.uiPoppins(10.5, weight: .bold), color: provColor, alignment: .right)
 
-        drawText(nav.instructionText, in: CGRect(x: cardRect.minX + 44, y: cardRect.minY + 28, width: 188, height: 16), font: MargTypography.uiPoppins(11.5, weight: .semibold), color: UIColor(white: 0.88, alpha: 1), alignment: .left)
+        drawText(nav.instructionText, in: CGRect(x: cardRect.minX + 46, y: cardRect.minY + 30, width: 194, height: 17), font: MargTypography.uiPoppins(12, weight: .semibold), color: UIColor(white: 0.94, alpha: 1.0), alignment: .left)
 
         if let limit = snapshot.osmRoad.postedSpeedLimitKmh {
-            let badgeRect = CGRect(x: cardRect.maxX - 38, y: cardRect.minY + 10, width: 30, height: 30)
+            let badgeRect = CGRect(x: cardRect.maxX - 42, y: cardRect.minY + 12, width: 30, height: 30)
             ctx.setFillColor(UIColor.white.cgColor)
             ctx.fillEllipse(in: badgeRect)
             ctx.setStrokeColor(UIColor.systemRed.cgColor)
-            ctx.setLineWidth(2.8)
-            ctx.strokeEllipse(in: badgeRect.insetBy(dx: 1.4, dy: 1.4))
-            drawText("\(limit)", in: CGRect(x: badgeRect.minX, y: badgeRect.minY + 7, width: badgeRect.width, height: 16), font: MargTypography.uiPoppins(11, weight: .bold), color: .black, alignment: .center)
+            ctx.setLineWidth(3.0)
+            ctx.strokeEllipse(in: badgeRect.insetBy(dx: 1.5, dy: 1.5))
+            drawText("\(limit)", in: CGRect(x: badgeRect.minX, y: badgeRect.minY + 7, width: badgeRect.width, height: 16), font: MargTypography.uiPoppins(11.5, weight: .bold), color: .black, alignment: .center)
         }
 
         // 3. Switchable Rider Marker (Himalayan 450 PNG sprite or Classic Navigation Arrow)
@@ -591,10 +639,16 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             ctx.restoreGState()
         }
 
-        // 4. Compact ETA Pill right above the OEM Golden Line
-        let etaRect = CGRect(x: 146, y: fullRect.maxY - 32, width: 234, height: 22)
-        fillRoundedRect(ctx, rect: etaRect, radius: 11, color: UIColor.black.withAlphaComponent(0.76))
-        let footer = String(format: "%.1f km • ETA %@ • %d min", nav.remainingDistanceKm, nav.etaText, nav.durationRemainingMin)
+        // 4. Compact ETA Pill right above the OEM Golden Line (never displays mock defaults when idle)
+        let etaRect = CGRect(x: 138, y: fullRect.maxY - 32, width: 250, height: 22)
+        fillRoundedRect(ctx, rect: etaRect, radius: 11, color: UIColor.black.withAlphaComponent(0.80))
+        let footer: String
+        if nav.isNavigating && nav.durationRemainingMin > 0 {
+            footer = String(format: "%.1f km • ETA %@ • %d min", nav.remainingDistanceKm, nav.etaText, nav.durationRemainingMin)
+        } else {
+            let hdgInt = Int(nav.headingDegrees.rounded()) % 360
+            footer = nav.riderCoordinate != nil ? "Free Ride • HDG \(hdgInt)° • \(snapshot.mapProvider.displayTitle)" : "Acquiring GPS Signal..."
+        }
         drawText(footer, in: etaRect.offsetBy(dx: 0, dy: 4), font: MargTypography.uiPoppins(11, weight: .semibold), color: .white, alignment: .center)
 
         // 5. TOPMOST LAYER: Road Hazard Alert Pill (Speed Camera / Speed Bump / Traffic)
@@ -664,21 +718,46 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             ctx.drawLinearGradient(scrim, start: CGPoint(x: fullRect.midX, y: scrimRect.minY), end: CGPoint(x: fullRect.midX, y: scrimRect.maxY), options: [])
         }
 
-        // Clock & weather aligned cleanly at the bottom of the upper dome, right above the OEM Golden Line
+        // Dark translucent pill scrim behind clock & weather so daylight sky wallpapers never wash out text
+        let pillRect = CGRect(x: 96, y: fullRect.maxY - 88, width: fullRect.width - 192, height: 80)
+        fillRoundedRect(ctx, rect: pillRect, radius: 18, color: UIColor.black.withAlphaComponent(0.62))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.16).cgColor)
+        ctx.setLineWidth(1.0)
+        ctx.addPath(UIBezierPath(roundedRect: pillRect, cornerRadius: 18).cgPath)
+        ctx.strokePath()
+
+        // Honor bike cluster 12h/24h preference (`03 08 = AA` -> 12h `04:01`, `55` -> 24h `16:01`)
         let comps = Calendar.current.dateComponents([.hour, .minute], from: snapshot.timestamp)
-        let clockStr = String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
+        let rawHour = comps.hour ?? 0
+        let displayHour: Int
+        if snapshot.bike.use12HourClock {
+            let h12 = rawHour % 12
+            displayHour = (h12 == 0) ? 12 : h12
+        } else {
+            displayHour = rawHour
+        }
+        let clockStr = String(format: "%02d:%02d", displayHour, comps.minute ?? 0)
         drawText(
             clockStr,
-            in: CGRect(x: 60, y: fullRect.maxY - 82, width: fullRect.width - 120, height: 50),
-            font: MargTypography.uiPoppins(46, weight: .bold),
-            color: primaryText,
+            in: CGRect(x: pillRect.minX + 12, y: fullRect.maxY - 84, width: pillRect.width - 24, height: 50),
+            font: MargTypography.uiPoppins(44, weight: .bold),
+            color: .white,
             alignment: .center
         )
+        let tempVal: Int
+        let tempUnit: String
+        if snapshot.bike.useMetricUnits {
+            tempVal = Int(snapshot.weather.temperatureC.rounded())
+            tempUnit = "°C"
+        } else {
+            tempVal = Int((snapshot.weather.temperatureC * 9.0 / 5.0 + 32.0).rounded())
+            tempUnit = "°F"
+        }
         drawText(
-            "\(Int(snapshot.weather.temperatureC.rounded()))°C • \(snapshot.weather.conditionLabel) • SAARATHI READY",
-            in: CGRect(x: 40, y: fullRect.maxY - 26, width: fullRect.width - 80, height: 18),
+            "Weather \(tempVal)\(tempUnit) • \(snapshot.weather.conditionLabel) • READY",
+            in: CGRect(x: pillRect.minX + 8, y: fullRect.maxY - 30, width: pillRect.width - 16, height: 18),
             font: MargTypography.uiPoppins(11.5, weight: .semibold),
-            color: secondaryText,
+            color: UIColor(white: 0.92, alpha: 1.0),
             alignment: .center
         )
     }

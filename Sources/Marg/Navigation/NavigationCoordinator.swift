@@ -31,6 +31,8 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
     public var onSnapshotUpdated: ((TFTNavigationSnapshot) -> Void)?
     public var onRouteChanged: ((MargRoutePlan?) -> Void)?
     public var onLocationUpdated: ((CLLocation) -> Void)?
+    /// Returns whether the cluster uses 12-hour clock (`03 08 = AA`) so ETA matches the OEM clock.
+    public var use12HourClockProvider: (() -> Bool)?
 
     private let locationManager = CLLocationManager()
     private let speechSynthesizer = AVSpeechSynthesizer()
@@ -52,6 +54,8 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
     private var activeDestination: MargSavedDestination?
     private var lastRerouteAt: Date = .distantPast
     private var lastSpokenStepIndex: Int = -1
+    private var smoothedHeadingDegrees: Double = 0.0
+    private var hasValidHeading: Bool = false
 
     // Live ride recorder state
     private var rideStartedAt: Date?
@@ -399,6 +403,21 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
     private func processLocationUpdate(_ location: CLLocation) {
         currentLocation = location
         dashboard?.gpsAccuracyMeters = location.horizontalAccuracy >= 0 ? location.horizontalAccuracy : nil
+
+        // Prefer GPS course only when genuinely moving (>= 2.0 m/s ≈ 7.2 km/h); hold last valid heading when slow/stopped.
+        if location.course >= 0 && location.speed >= 2.0 {
+            if hasValidHeading {
+                smoothedHeadingDegrees = Self.shortestArcHeading(
+                    current: smoothedHeadingDegrees,
+                    target: location.course,
+                    alpha: 0.35
+                )
+            } else {
+                smoothedHeadingDegrees = location.course.truncatingRemainder(dividingBy: 360.0)
+                hasValidHeading = true
+            }
+        }
+
         onLocationUpdated?(location)
 
         weatherProvider?.refresh(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
@@ -465,41 +484,76 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
         snap.gpsAccuracyMeters = dashboard?.gpsAccuracyMeters
         if let loc = currentLocation {
             snap.riderCoordinate = MargCoordinate(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude)
-            if loc.course >= 0 {
-                snap.headingDegrees = loc.course
-            }
         }
+        snap.headingDegrees = smoothedHeadingDegrees
         snap.routePolyline = activeRoute?.polyline ?? []
 
-        if let route = activeRoute {
+        if let route = activeRoute, isNavigating {
             let idx = min(activeStepIndex, max(0, route.steps.count - 1))
             let step = route.steps.indices.contains(idx) ? route.steps[idx] : nil
             snap.destinationName = route.destinationName
             snap.maneuverDirection = step?.direction ?? .straight
             snap.instructionText = step?.instruction ?? "Proceed to \(route.destinationName)"
 
+            let liveStepDistM: Double
             if let loc = currentLocation, let step {
                 let target = CLLocation(latitude: step.coordinate.latitude, longitude: step.coordinate.longitude)
-                snap.maneuverDistanceMeters = Int(loc.distance(from: target).rounded())
+                liveStepDistM = loc.distance(from: target)
+                snap.maneuverDistanceMeters = Int(liveStepDistM.rounded())
             } else {
-                snap.maneuverDistanceMeters = Int((step?.distanceMeters ?? 0).rounded())
+                liveStepDistM = step?.distanceMeters ?? 0
+                snap.maneuverDistanceMeters = Int(liveStepDistM.rounded())
             }
 
-            let remainingSteps = route.steps.dropFirst(idx)
-            let remDistM = remainingSteps.reduce(0.0) { $0 + $1.distanceMeters }
-            let remDurS = remainingSteps.reduce(0.0) { $0 + $1.durationSeconds }
+            // Subtract progress already made along the active step so ETA & remaining km count down smoothly.
+            let futureSteps = route.steps.dropFirst(idx + 1)
+            let futureDistM = futureSteps.reduce(0.0) { $0 + $1.distanceMeters }
+            let futureDurS = futureSteps.reduce(0.0) { $0 + $1.durationSeconds }
+            let activeStepTotalM = max(1.0, step?.distanceMeters ?? 1.0)
+            let activeStepFrac = min(1.0, max(0.0, liveStepDistM / activeStepTotalM))
+            let remDistM = futureDistM + min(liveStepDistM, activeStepTotalM)
+            let remDurS = futureDurS + (step?.durationSeconds ?? 0.0) * activeStepFrac
+
             snap.remainingDistanceKm = max(0.1, remDistM / 1000.0)
             snap.durationRemainingMin = max(1, Int((remDurS / 60.0).rounded()))
-
-            let etaDate = Date().addingTimeInterval(remDurS)
-            let comps = Calendar.current.dateComponents([.hour, .minute], from: etaDate)
-            snap.etaText = String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
+            let use12h = use12HourClockProvider?() ?? true
+            snap.etaText = Self.formatETA(from: Date(), remainingSeconds: remDurS, use12Hour: use12h)
         } else {
-            snap.destinationName = dashboard?.activeDestinationName ?? "Saarathi"
+            snap.destinationName = dashboard?.activeDestinationName ?? ""
+            snap.instructionText = (currentLocation != nil) ? "Free Ride • GPS Lock" : "Free Ride • Acquiring GPS"
         }
 
         navigationSnapshot = snap
         onSnapshotUpdated?(snap)
+    }
+
+    /// Shortest-arc angular interpolation across the 359° <-> 0° boundary (never spins backward).
+    public nonisolated static func shortestArcHeading(current: Double, target: Double, alpha: Double = 0.35) -> Double {
+        let normCurrent = (current.truncatingRemainder(dividingBy: 360.0) + 360.0).truncatingRemainder(dividingBy: 360.0)
+        let normTarget = (target.truncatingRemainder(dividingBy: 360.0) + 360.0).truncatingRemainder(dividingBy: 360.0)
+        let delta = ((normTarget - normCurrent + 540.0).truncatingRemainder(dividingBy: 360.0)) - 180.0
+        let next = normCurrent + delta * alpha
+        return (next.truncatingRemainder(dividingBy: 360.0) + 360.0).truncatingRemainder(dividingBy: 360.0)
+    }
+
+    /// Formats live ETA cleanly in 12-hour or 24-hour clock matching the Himalayan 450 cluster (`03 08`).
+    public nonisolated static func formatETA(
+        from now: Date,
+        remainingSeconds: TimeInterval,
+        use12Hour: Bool,
+        calendar: Calendar = .current
+    ) -> String {
+        let etaDate = now.addingTimeInterval(max(0, remainingSeconds))
+        let comps = calendar.dateComponents([.hour, .minute], from: etaDate)
+        let rawH = comps.hour ?? 0
+        let displayH: Int
+        if use12Hour {
+            let h12 = rawH % 12
+            displayH = (h12 == 0) ? 12 : h12
+        } else {
+            displayH = rawH
+        }
+        return String(format: "%02d:%02d", displayH, comps.minute ?? 0)
     }
 
     private func speakCurrentStepIfNeeded() {

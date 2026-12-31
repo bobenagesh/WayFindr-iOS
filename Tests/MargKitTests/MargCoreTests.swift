@@ -200,4 +200,92 @@ final class MargCoreTests: XCTestCase {
         router.handle(key: .centerTap)
         XCTAssertEqual(playPauseCount, 1)
     }
+
+    @MainActor
+    func testMenuHomeButtonClosesBackToPreviousScreen() {
+        let router = JoystickRouter()
+        router.selectScreen(.weather)
+        XCTAssertEqual(router.activeScreen, .weather)
+        XCTAssertFalse(router.isMenuDrawerOpen)
+
+        // First Home press opens Menu Drawer
+        router.handle(key: .homeButton)
+        XCTAssertTrue(router.isMenuDrawerOpen)
+
+        // Second Home press closes Menu Drawer back to Weather (not Navigation)
+        router.handle(key: .homeButton)
+        XCTAssertFalse(router.isMenuDrawerOpen)
+        XCTAssertEqual(router.activeScreen, .weather)
+    }
+
+    @MainActor
+    func testDashTelemetryParsesClusterClockAndUnitPreferences() {
+        let store = DashTelemetryStore()
+        // Live Himalayan 450 frames: 03 08 = AA (12h), 03 03 = 55 (Metric)
+        store.ingestSegments([
+            K1GSegment(type: 0x03, sub: 0x08, payload: Data([0xAA])),
+            K1GSegment(type: 0x03, sub: 0x03, payload: Data([0x55]))
+        ])
+        XCTAssertTrue(store.telemetry.use12HourClock)
+        XCTAssertTrue(store.telemetry.useMetricUnits)
+
+        // Toggle to 24h & Imperial
+        store.ingestSegments([
+            K1GSegment(type: 0x03, sub: 0x08, payload: Data([0x55])),
+            K1GSegment(type: 0x03, sub: 0x03, payload: Data([0xAA]))
+        ])
+        XCTAssertFalse(store.telemetry.use12HourClock)
+        XCTAssertFalse(store.telemetry.useMetricUnits)
+    }
+
+    // MARK: - 7. ETA Math, Shortest-Arc Heading Wrap-Around & Heading-Up Projection
+
+    func testETAMathMatches12hAnd24hWithoutDoubleCounting() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let start = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 16, minute: 1))!
+
+        // 16:01 + 52 min = 16:53 (24h) / 04:53 (12h) — never 17:45
+        XCTAssertEqual(NavigationCoordinator.formatETA(from: start, remainingSeconds: 52 * 60, use12Hour: false, calendar: cal), "16:53")
+        XCTAssertEqual(NavigationCoordinator.formatETA(from: start, remainingSeconds: 52 * 60, use12Hour: true, calendar: cal), "04:53")
+    }
+
+    func testShortestArcHeadingCrossesNorthWithoutSpinningBackward() {
+        // 355° -> 5° (+10° clockwise): 355 + 0.35 * 10 = 358.5°
+        let cw = NavigationCoordinator.shortestArcHeading(current: 355.0, target: 5.0, alpha: 0.35)
+        XCTAssertEqual(cw, 358.5, accuracy: 0.01)
+
+        // 5° -> 355° (-10° counter-clockwise): 5 - 3.5 = 1.5°
+        let ccw = NavigationCoordinator.shortestArcHeading(current: 5.0, target: 355.0, alpha: 0.35)
+        XCTAssertEqual(ccw, 1.5, accuracy: 0.01)
+    }
+
+    func testHeadingUpProjectionSignWhenFacingEast() {
+        let rider = MargCoordinate(latitude: 18.5200, longitude: 73.8500)
+        let anchor = CGPoint(x: 263, y: 206)
+
+        // Point directly East of rider: when facing East (90°), must project straight UP (x ≈ 263, y < 206)
+        let eastPoint = MargCoordinate(latitude: 18.5200, longitude: 73.8510)
+        let pEast = TFTDisplayEngine.projectHeadingUp(
+            coord: eastPoint, rider: rider, headingDegrees: 90.0, anchor: anchor, metersPerPx: 2.0
+        )
+        XCTAssertEqual(pEast.x, anchor.x, accuracy: 0.5)
+        XCTAssertLessThan(pEast.y, anchor.y - 30)
+
+        // Point directly South of rider: when facing East (90°), must project straight RIGHT (x > 263, y ≈ 206)
+        let southPoint = MargCoordinate(latitude: 18.5190, longitude: 73.8500)
+        let pSouth = TFTDisplayEngine.projectHeadingUp(
+            coord: southPoint, rider: rider, headingDegrees: 90.0, anchor: anchor, metersPerPx: 2.0
+        )
+        XCTAssertGreaterThan(pSouth.x, anchor.x + 30)
+        XCTAssertEqual(pSouth.y, anchor.y, accuracy: 0.5)
+    }
+
+    func testValhallaPolyline6Decoder() {
+        // Encodes (38.500000, -120.200000) in precision 6
+        let coords = OSRMAndOpenFreeMapProvider.decodePolyline6("_izlhA~rlgdF")
+        XCTAssertEqual(coords.count, 1)
+        XCTAssertEqual(coords[0].latitude, 38.5, accuracy: 0.0001)
+        XCTAssertEqual(coords[0].longitude, -120.2, accuracy: 0.0001)
+    }
 }

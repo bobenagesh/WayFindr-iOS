@@ -49,13 +49,13 @@ public enum TFTManeuverDirection: String, Equatable, Sendable {
 
 public struct TFTNavigationSnapshot: Equatable, Sendable {
     public var isNavigating: Bool = false
-    public var destinationName: String = "Lonavala Tiger Point"
+    public var destinationName: String = ""
     public var maneuverDirection: TFTManeuverDirection = .straight
-    public var maneuverDistanceMeters: Int = 450
-    public var instructionText: String = "Continue straight on NH 48"
-    public var remainingDistanceKm: Double = 42.6
-    public var etaText: String = "17:45"
-    public var durationRemainingMin: Int = 52
+    public var maneuverDistanceMeters: Int = 0
+    public var instructionText: String = "Free Ride • GPS Ready"
+    public var remainingDistanceKm: Double = 0.0
+    public var etaText: String = "--:--"
+    public var durationRemainingMin: Int = 0
     public var gpsAccuracyMeters: Double? = nil
     public var isOffRoute: Bool = false
     public var activeRoadAlert: TFTRoadHazardAlert? = nil

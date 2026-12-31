@@ -23,6 +23,8 @@ public struct BikeInboundTelemetry: Equatable, Sendable {
     public var lowFuelWarning: Bool = false
     public var highTempWarning: Bool = false
     public var absWarning: Bool = false
+    public var use12HourClock: Bool = true
+    public var useMetricUnits: Bool = true
     public var hasLiveTelemetry: Bool = false
     public var updatedAt: Date = .distantPast
 
@@ -69,7 +71,30 @@ public final class DashTelemetryStore: ObservableObject {
                 continue
             }
 
-            // 2. Inbound Vehicle Telemetry frames (`0B <sub-tag>`) when emitted by dash firmware
+            // 2. Dash Cluster Preference frames (`03 03` Metric/Imperial, `03 08` 12h/24h Clock)
+            // Verified on live Himalayan 450 DashAudit.log: 03 03 = 55 (Metric), 03 08 = AA (12h Clock).
+            if seg.type == 0x03, let val = seg.payload.first {
+                if seg.sub == 0x03 {
+                    let metric = (val == 0x55)
+                    if updated.useMetricUnits != metric {
+                        updated.useMetricUnits = metric
+                        telemetryChanged = true
+                    }
+                    DashAuditLogger.shared.log("PREF", "Cluster unit pref 03 03=\(String(format: "%02X", val)) -> metric=\(metric)")
+                    continue
+                }
+                if seg.sub == 0x08 {
+                    let is12h = (val == 0xAA)
+                    if updated.use12HourClock != is12h {
+                        updated.use12HourClock = is12h
+                        telemetryChanged = true
+                    }
+                    DashAuditLogger.shared.log("PREF", "Cluster clock pref 03 08=\(String(format: "%02X", val)) -> 12h=\(is12h)")
+                    continue
+                }
+            }
+
+            // 3. Inbound Vehicle Telemetry frames (`0B <sub-tag>`) when emitted by dash firmware
             if seg.type == K1GConstants.SegType.telemetry.rawValue {
                 switch seg.sub {
                 case 0x01 where seg.payload.count >= 2: // Speed (0.1 km/h BE)

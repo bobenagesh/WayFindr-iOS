@@ -269,6 +269,9 @@ public final class AppContainer {
             self?.diagnosticsLog.record(category: "Map", message: "Map provider switched to \(provider.displayTitle) (Phone & TFT).")
         }
 
+        navigationCoordinator.use12HourClockProvider = { [weak self] in
+            self?.tripperConnection.telemetryStore.telemetry.use12HourClock ?? true
+        }
         navigationCoordinator.attach(
             dashboard: dashboard,
             rideStore: rideStore,

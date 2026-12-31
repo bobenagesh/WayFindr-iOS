@@ -44,6 +44,7 @@ public final class JoystickRouter: ObservableObject {
     public var onScreenChanged: ((TripperDashScreen) -> Void)?
 
     private var inactivityTask: Task<Void, Never>?
+    private var previousScreen: TripperDashScreen = .navigation
 
     public init() {}
 
@@ -97,12 +98,16 @@ public final class JoystickRouter: ObservableObject {
             }
         }
 
-        // 2. Dedicated LHS Home Button (or Center Long-Press): Back to Menu Drawer (or Drawer -> Navigation)
+        // 2. Dedicated LHS Home Button (or Center Long-Press): Open Menu Drawer, or close back to previous screen
         if key == .homeButton || key == .centerLongPress {
             if isMenuDrawerOpen {
-                selectScreen(.navigation)
-                lastActionSummary = "Home -> Navigation"
+                isMenuDrawerOpen = false
+                activeScreen = previousScreen
+                menuCursorIndex = TripperDashScreen.allCases.firstIndex(of: previousScreen) ?? 0
+                lastActionSummary = "Home -> Close (\(previousScreen.rawValue))"
+                onScreenChanged?(previousScreen)
             } else {
+                previousScreen = activeScreen
                 isMenuDrawerOpen = true
                 menuCursorIndex = TripperDashScreen.allCases.firstIndex(of: activeScreen) ?? 0
                 lastActionSummary = "Home -> Menu Drawer"
@@ -126,7 +131,7 @@ public final class JoystickRouter: ObservableObject {
             case .centerTap:
                 selectScreen(TripperDashScreen.allCases[menuCursorIndex])
             case .homeButton, .centerLongPress:
-                selectScreen(.navigation)
+                selectScreen(previousScreen)
             }
             return
         }
