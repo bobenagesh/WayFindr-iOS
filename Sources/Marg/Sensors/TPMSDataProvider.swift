@@ -325,7 +325,7 @@ public final class BoschBLETPMSProvider: NSObject, ObservableObject, TPMSDataPro
                     self.isActivelyScanning = true
                 }
                 try? await Task.sleep(nanoseconds: 4_000_000_000) // 4s burst
-                guard !Task.isCancelled, let self, !self.isInteractiveScannerOpen else { break }
+                guard !Task.isCancelled, !self.isInteractiveScannerOpen else { break }
                 self.centralManager?.stopScan()
                 self.isActivelyScanning = false
                 try? await Task.sleep(nanoseconds: 22_000_000_000) // 22s 2.4 GHz Wi-Fi coexistence rest
