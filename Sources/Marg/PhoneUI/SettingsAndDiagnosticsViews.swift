@@ -44,6 +44,28 @@ public struct SettingsView: View {
     public var body: some View {
         NavigationStack {
             List {
+                // Handlebar Controls Guide & Interactive Tour
+                Section("Guide & Reference") {
+                    NavigationLink {
+                        ControlsGuideView(mode: .helpPage)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "gamecontroller.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(MargPalette.actionBlue)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(MargPalette.actionBlue.opacity(0.14)))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Controls & Help")
+                                    .font(MargTypography.poppins(14, weight: .bold))
+                                Text("5-way joystick animations & screen cheat sheet")
+                                    .font(MargTypography.poppins(11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 // Appearance: Light / Dark / System + Liquid Glass Transparency Slider
                 Section("Appearance & Liquid Glass") {
                     Picker("Theme Mode", selection: $appearance.mode) {

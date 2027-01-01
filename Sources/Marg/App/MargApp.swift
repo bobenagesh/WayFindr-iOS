@@ -29,7 +29,9 @@ public struct MargApp: App {
 private struct MargRootFlowView: View {
     let container: AppContainer
     @ObservedObject var appearance: MargAppearanceSettings
+    @AppStorage("saarathi_hasSeenControlsTour_v1") private var hasSeenControlsTour = false
     @State private var showSplash: Bool = true
+    @State private var isControlsTourPresented: Bool = false
 
     var body: some View {
         ZStack {
@@ -42,12 +44,22 @@ private struct MargRootFlowView: View {
                         showSplash = false
                     }
                     container.startPostLaunchServices()
+                    if !hasSeenControlsTour {
+                        isControlsTourPresented = true
+                    }
                 }
                 .transition(.opacity)
                 .zIndex(10)
             }
         }
         .preferredColorScheme(appearance.mode.preferredColorScheme)
+        .sheet(isPresented: $isControlsTourPresented, onDismiss: {
+            hasSeenControlsTour = true
+        }) {
+            ControlsGuideView(mode: .tour) {
+                hasSeenControlsTour = true
+            }
+        }
         .onOpenURL { url in
             if let imported = container.destinationStore.importFromSharedURL(url.absoluteString) {
                 container.dashboard.activeDestinationName = imported.name
