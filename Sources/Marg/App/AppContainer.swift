@@ -133,14 +133,27 @@ public final class AppContainer {
 
     private func wireStage4Sensors() {
         // 1. 5-Way Handlebar Joystick -> JoystickRouter -> Phone/Media/Screens
-        tripperConnection.telemetryStore.onJoystickKey = { [weak self] key, rawCode in
+        tripperConnection.telemetryStore.onRawButtonEvent = { [weak self] event in
             guard let self else { return }
             let wasMenuOpen = self.joystickRouter.isMenuDrawerOpen
-            self.joystickRouter.handle(key: key, rawCode: rawCode)
+            self.joystickRouter.handleRawButtonEvent(event)
             if !wasMenuOpen && self.joystickRouter.isMenuDrawerOpen {
                 self.tftEngine.exitNavigationToMenu()
             }
-            self.pushTFTSnapshot()
+        }
+
+        joystickRouter.onRequestImmediateFrame = { [weak self] in
+            self?.pushTFTSnapshot()
+            self?.tftEngine.requestImmediateFrame()
+        }
+
+        joystickRouter.phoneListCountProvider = { [weak self] tab in
+            guard let self else { return 0 }
+            switch tab {
+            case .incoming: return 0
+            case .recent: return self.phoneMedia.recentCalls.count
+            case .missed: return self.phoneMedia.missedCalls.count
+            }
         }
 
         joystickRouter.isCallVisibleProvider = { [weak self] in
@@ -310,8 +323,8 @@ public final class AppContainer {
         }
         navigationCoordinator.onRouteChanged = { [weak self] route in
             guard let self else { return }
-            self.joystickRouter.recordUserInteraction()
-            if route != nil {
+            if route != nil && self.joystickRouter.rootScreen != .navigation {
+                self.joystickRouter.recordUserInteraction()
                 self.joystickRouter.selectScreen(.navigation)
             }
             self.onCarPlayRouteChanged?(route)
@@ -320,6 +333,10 @@ public final class AppContainer {
             self?.exitNavigationToMenu()
         }
         navigationCoordinator.onLocationUpdated = { [weak self] loc in
+            self?.joystickRouter.handleMovementSample(
+                speedMps: loc.speed,
+                horizontalAccuracy: loc.horizontalAccuracy
+            )
             self?.onCarPlayLocationUpdated?(loc)
         }
     }

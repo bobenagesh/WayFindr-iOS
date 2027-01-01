@@ -403,10 +403,11 @@ public final class TripperConnectionManager: ObservableObject {
                     break
                 }
             case K1GConstants.SegType.button.rawValue:
-                // Full non-truncated uppercase hex for all inbound 09 xx joystick/button frames.
+                // Separate `09 00` handlebar button presses from non-button `09 04`/`09 08` status flags.
+                let tag = (seg.sub == 0x00) ? "JOY" : "K1G-FLAG"
                 DashAuditLogger.shared.log(
-                    "JOY",
-                    "RX 09 \(String(format: "%02X", seg.sub)) payload=\(DashAuditLogger.hex(seg.payload)) full=\(DashAuditLogger.hex(data))"
+                    tag,
+                    "RX 09 \(String(format: "%02X", seg.sub)) payload=\(DashAuditLogger.fullHex(seg.payload)) full=\(DashAuditLogger.fullHex(data))"
                 )
             case 0x03, 0x0F:
                 // TODO: Confirm 03 xx (clock/unit prefs) & 0F xx (dash time/ambient) payloads from live bike log.
@@ -419,7 +420,7 @@ public final class TripperConnectionManager: ObservableObject {
             }
         }
 
-        telemetryStore.ingestSegments(segments)
+        telemetryStore.ingestSegments(segments, rawDatagram: data)
         mirrorTelemetryToDashboard()
     }
 

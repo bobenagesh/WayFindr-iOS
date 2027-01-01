@@ -92,9 +92,10 @@ public struct OSRMAndOpenFreeMapProvider: MargMapProviderProtocol {
 
     public func calculateRoute(from origin: MargCoordinate, to destination: MargSavedDestination) async throws -> MargRoutePlan {
         // 1. Primary: Valhalla OSM native Motorcycle profile (`costing: "motorcycle"`) over Cellular NWConnection.
-        if let motoPlan = await calculateValhallaMotorcycleRoute(from: origin, to: destination) {
+        if let motoPlan = try await calculateValhallaMotorcycleRoute(from: origin, to: destination) {
             return motoPlan
         }
+        try Task.checkCancellation()
 
         // 2. Secondary fallback: OSRM with `exclude=motorway` over Cellular NWConnection.
         let urlStr = String(
@@ -169,8 +170,19 @@ public struct OSRMAndOpenFreeMapProvider: MargMapProviderProtocol {
         }
     }
 
+    /// Pure guard ensuring cancelled route tasks abort cleanly instead of falling back to OSRM.
+    public nonisolated static func shouldFallbackToOSRM(after error: Error, taskCancelled: Bool) -> Bool {
+        if taskCancelled || error is CancellationError {
+            return false
+        }
+        if case CellularHTTPError.cancelled = error {
+            return false
+        }
+        return true
+    }
+
     /// Queries FOSSGIS Valhalla OSM with native `"costing": "motorcycle"` over Cellular NWConnection.
-    private func calculateValhallaMotorcycleRoute(from origin: MargCoordinate, to destination: MargSavedDestination) async -> MargRoutePlan? {
+    private func calculateValhallaMotorcycleRoute(from origin: MargCoordinate, to destination: MargSavedDestination) async throws -> MargRoutePlan? {
         guard let url = URL(string: "https://valhalla1.openstreetmap.de/route") else { return nil }
         let body: [String: Any] = [
             "locations": [
@@ -235,6 +247,10 @@ public struct OSRMAndOpenFreeMapProvider: MargMapProviderProtocol {
                 steps: steps
             )
         } catch {
+            if !Self.shouldFallbackToOSRM(after: error, taskCancelled: Task.isCancelled) {
+                DashAuditLogger.shared.log("NAV", "Valhalla motorcycle route cancelled; aborting without OSRM fallback.")
+                throw CancellationError()
+            }
             DashAuditLogger.shared.log("NAV", "Valhalla motorcycle unavailable (\(error.localizedDescription)); falling back to OSRM exclude=motorway.")
             return nil
         }

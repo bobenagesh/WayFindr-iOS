@@ -115,8 +115,10 @@ public final class PhoneMediaBridge: ObservableObject {
     public var onCallStatusChanged: ((MargCallStatus) -> Void)?
 
     #if !targetEnvironment(simulator)
-    private let player = MPMusicPlayerController.systemMusicPlayer
+    private nonisolated(unsafe) let player = MPMusicPlayerController.systemMusicPlayer
     private let hiddenVolumeView = MPVolumeView(frame: .zero)
+    /// Dedicated serial utility queue so MPMusicPlayerController IPC never stalls @MainActor (60–762 ms spikes).
+    private let mediaQueue = DispatchQueue(label: "com.saarathi.media.bridge", qos: .utility)
     #endif
     private let callController = CXCallController()
     private var callProxy: MargCallObserverProxy?
@@ -145,12 +147,20 @@ public final class PhoneMediaBridge: ObservableObject {
         currentTrack.isPlaying.toggle()
         onTrackChanged?(currentTrack)
         #else
-        if player.playbackState == .playing {
-            player.pause()
-        } else {
-            player.play()
+        let shouldPause = currentTrack.isPlaying
+        currentTrack.isPlaying.toggle()
+        onTrackChanged?(currentTrack)
+        let player = self.player
+        mediaQueue.async { [weak self] in
+            if shouldPause || player.playbackState == .playing {
+                player.pause()
+            } else {
+                player.play()
+            }
+            Task { @MainActor [weak self] in
+                self?.refreshNowPlaying()
+            }
         }
-        refreshNowPlaying()
         #endif
     }
 
@@ -161,8 +171,13 @@ public final class PhoneMediaBridge: ObservableObject {
         currentTrack.isPlaying = true
         onTrackChanged?(currentTrack)
         #else
-        player.skipToNextItem()
-        refreshNowPlaying()
+        let player = self.player
+        mediaQueue.async { [weak self] in
+            player.skipToNextItem()
+            Task { @MainActor [weak self] in
+                self?.refreshNowPlaying()
+            }
+        }
         #endif
     }
 
@@ -173,8 +188,13 @@ public final class PhoneMediaBridge: ObservableObject {
         currentTrack.isPlaying = true
         onTrackChanged?(currentTrack)
         #else
-        player.skipToPreviousItem()
-        refreshNowPlaying()
+        let player = self.player
+        mediaQueue.async { [weak self] in
+            player.skipToPreviousItem()
+            Task { @MainActor [weak self] in
+                self?.refreshNowPlaying()
+            }
+        }
         #endif
     }
 

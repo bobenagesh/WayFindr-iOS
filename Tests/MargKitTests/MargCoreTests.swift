@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 @testable import MargKit
 
@@ -499,8 +500,185 @@ final class MargCoreTests: XCTestCase {
         )
         XCTAssertEqual(report.count, 5) // 0°, 45°, 90°, 180°, 270°
         for entry in report {
-            XCTAssertFalse(entry.bottomLeftInBezel)
-            XCTAssertFalse(entry.bottomRightInBezel)
+            XCTAssertEqual(entry.cornersInCanvas, 0)
+            XCTAssertEqual(entry.cornersInEstimatedBezel, 0)
         }
+
+        // Assert drawn rect bounds cover all 4 canvas corners when rider == snap.center at hdg = 270°
+        let center = CLLocationCoordinate2D(latitude: 18.9900, longitude: 73.1100)
+        let anchor = CGPoint(x: 263, y: 195)
+        let drawRect = MapKitDashSnapshotProvider.snapshotDrawRect(
+            riderCoordinate: center,
+            snapshotCenter: center,
+            snapshotMetersPerPx: 3.0,
+            targetMetersPerPx: 3.0,
+            squarePt: side
+        )
+        XCTAssertEqual(drawRect.midX, 0, accuracy: 0.01)
+        XCTAssertEqual(drawRect.midY, 0, accuracy: 0.01)
+        XCTAssertEqual(drawRect.width, side, accuracy: 0.01)
+        XCTAssertEqual(drawRect.height, side, accuracy: 0.01)
+
+        // Transform each canvas corner into snapshot local space at hdg = 270° (inverse of rotate(-270°))
+        let invRad = 270.0 * .pi / 180.0
+        let canvasCorners = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 526, y: 0),
+            CGPoint(x: 0, y: 300),
+            CGPoint(x: 526, y: 300)
+        ]
+        for corner in canvasCorners {
+            let dx = Double(corner.x - anchor.x)
+            let dy = Double(corner.y - anchor.y)
+            let localPt = CGPoint(
+                x: dx * cos(invRad) - dy * sin(invRad),
+                y: dx * sin(invRad) + dy * cos(invRad)
+            )
+            XCTAssertTrue(drawRect.contains(localPt), "Snapshot rect must cover canvas corner \(corner) at hdg=270°")
+        }
+    }
+
+    func testAccuracyAwareOffRouteThresholdAndIdleSpeedDismissalAndAnchoredRedaction() {
+        XCTAssertEqual(NavigationCoordinator.offRouteThresholdMeters(horizontalAccuracy: 10), 40.0, accuracy: 0.01)
+        XCTAssertEqual(NavigationCoordinator.offRouteThresholdMeters(horizontalAccuracy: 14), 40.0, accuracy: 0.01)
+        XCTAssertEqual(NavigationCoordinator.offRouteThresholdMeters(horizontalAccuracy: 20), 50.0, accuracy: 0.01)
+        XCTAssertEqual(NavigationCoordinator.offRouteThresholdMeters(horizontalAccuracy: 35), 65.0, accuracy: 0.01)
+
+        // Non-secret log fields like `key=center` must NOT be redacted while `?key=Secret` IS redacted
+        let logLine = "state=woken_by_input key=center url=https://basemaps.cartocdn.com/x.png?key=SecretVal123"
+        let cleaned = DashAuditLogger.shared.redactSecrets(in: logLine)
+        XCTAssertTrue(cleaned.contains("key=center"))
+        XCTAssertTrue(cleaned.contains("?key=REDACTED"))
+        XCTAssertFalse(cleaned.contains("SecretVal123"))
+    }
+
+    @MainActor
+    func testIdleOverlayAutoDismissesAfterTwoConsecutiveValidMovingFixes() {
+        let router = JoystickRouter()
+        router.isIdleOverlayVisible = true
+
+        // Poor GPS accuracy does not dismiss
+        router.handleMovementSample(speedMps: 3.0, horizontalAccuracy: 40.0)
+        router.handleMovementSample(speedMps: 3.0, horizontalAccuracy: 40.0)
+        XCTAssertTrue(router.isIdleOverlayVisible)
+
+        // Single valid moving fix does not dismiss yet
+        router.handleMovementSample(speedMps: 1.8, horizontalAccuracy: 12.0)
+        XCTAssertTrue(router.isIdleOverlayVisible)
+
+        // Second consecutive valid moving fix dismisses idle overlay
+        router.handleMovementSample(speedMps: 2.4, horizontalAccuracy: 10.0)
+        XCTAssertFalse(router.isIdleOverlayVisible)
+    }
+
+    @MainActor
+    func test0x12And0x18ReturnToMenuFromEverySiblingScreen() {
+        let router = JoystickRouter()
+        let siblings: [(TripperDashScreen, Int)] = [
+            (.music, 1), (.phone, 2), (.weather, 3), (.obd, 4), (.tpms, 5)
+        ]
+        for (screen, expectedIndex) in siblings {
+            // 0x12 (LHS Home) returns to .menu(selectedIndex: expectedIndex)
+            router.selectScreen(screen)
+            router.handle(key: .homeButton, rawCode: 0x12)
+            XCTAssertEqual(router.rootScreen, .menu(selectedIndex: expectedIndex), "0x12 must exit \(screen.rawValue) to menu(\(expectedIndex))")
+
+            // 0x18 (Back/Exit) also returns to .menu(selectedIndex: expectedIndex)
+            router.selectScreen(screen)
+            router.handle(key: .centerTap, rawCode: 0x18)
+            XCTAssertEqual(router.rootScreen, .menu(selectedIndex: expectedIndex), "0x18 must exit \(screen.rawValue) to menu(\(expectedIndex))")
+        }
+    }
+
+    @MainActor
+    func testPerSameKeyDebounceAllowsRapidDifferentKeysAndCoalescedMultiTLV() {
+        let store = DashTelemetryStore()
+        var events: [JoystickRawButtonEvent] = []
+        store.onRawButtonEvent = { events.append($0) }
+
+        let t0 = Date(timeIntervalSince1970: 20_000)
+        // Coalesced multi-TLV packet: 0C 19 (unrelated) + 09 00 18 (button)
+        let segs1 = [
+            K1GSegment(type: 0x0C, sub: 0x19, payload: Data([0x01])),
+            K1GSegment(type: 0x09, sub: 0x00, payload: Data([0x18]))
+        ]
+        let raw1 = K1GPacketCodec.encode(segments: segs1, seq: 1)
+        store.ingestSegments(segs1, rawDatagram: raw1, now: t0)
+
+        // Same key 20 ms later -> debounced duplicate (still emits raw event for audit log)
+        store.ingestSegments([K1GSegment(type: 0x09, sub: 0x00, payload: Data([0x18]))], now: t0.addingTimeInterval(0.020))
+
+        // Different key (0x0A) 65 ms after t0 -> MUST NOT be dropped
+        store.ingestSegments([K1GSegment(type: 0x09, sub: 0x00, payload: Data([0x0A]))], now: t0.addingTimeInterval(0.065))
+
+        // Unmapped code (0x7F) 124 ms after t0 -> emits raw event with mappedKey == nil
+        store.ingestSegments([K1GSegment(type: 0x09, sub: 0x00, payload: Data([0x7F]))], now: t0.addingTimeInterval(0.124))
+
+        XCTAssertEqual(events.count, 4)
+        XCTAssertEqual(events[0].seq, 1)
+        XCTAssertFalse(events[0].isDebouncedDuplicate)
+        XCTAssertEqual(events[0].rawCode, 0x18)
+        XCTAssertTrue(events[0].fullPktHex.contains("0C 19"))
+
+        XCTAssertEqual(events[1].seq, 2)
+        XCTAssertTrue(events[1].isDebouncedDuplicate)
+
+        XCTAssertEqual(events[2].seq, 3)
+        XCTAssertFalse(events[2].isDebouncedDuplicate)
+        XCTAssertEqual(events[2].mappedKey, .left)
+
+        XCTAssertEqual(events[3].seq, 4)
+        XCTAssertNil(events[3].mappedKey)
+    }
+
+    func testMapKitBackgroundTimeoutBackoffAndForegroundReset() {
+        let provider = MapKitDashSnapshotProvider(logHandler: { _ in })
+        let t0 = Date(timeIntervalSince1970: 30_000)
+
+        // First background timeout does not engage backoff yet
+        XCTAssertFalse(provider.recordBackgroundTimeout(now: t0))
+        XCTAssertFalse(provider.isBackingOff(now: t0.addingTimeInterval(1)))
+
+        // Second consecutive background timeout engages 18 s backoff
+        XCTAssertTrue(provider.recordBackgroundTimeout(now: t0.addingTimeInterval(6)))
+        XCTAssertTrue(provider.isBackingOff(now: t0.addingTimeInterval(10)))
+        XCTAssertFalse(provider.isBackingOff(now: t0.addingTimeInterval(25)))
+
+        // Foreground activation resets backoff immediately
+        provider.handleAppDidBecomeActive()
+        XCTAssertFalse(provider.isBackingOff(now: t0.addingTimeInterval(10)))
+    }
+
+    @MainActor
+    func testOemSafe0x05And0x18ExitWithout0x12AndRapid09To05At110ms() {
+        let router = JoystickRouter()
+        router.phoneListCountProvider = { _ in 0 }
+
+        // 0x05 exits obd, tpms, weather, and phone (empty/incoming) directly to .menu without needing 0x12
+        let oemSafeTargets: [(TripperDashScreen, Int)] = [(.phone, 2), (.weather, 3), (.obd, 4), (.tpms, 5)]
+        for (screen, idx) in oemSafeTargets {
+            router.selectScreen(screen)
+            router.handle(key: .centerTap, rawCode: 0x05)
+            XCTAssertEqual(router.rootScreen, .menu(selectedIndex: idx), "0x05 must exit \(screen.rawValue) to menu(\(idx))")
+        }
+
+        // 09 -> 05 at 110 ms MUST NOT be dropped by per-same-key debounce
+        let store = DashTelemetryStore()
+        var events: [JoystickRawButtonEvent] = []
+        store.onRawButtonEvent = { events.append($0) }
+        let t0 = Date(timeIntervalSince1970: 40_000)
+        store.ingestSegments([K1GSegment(type: 0x09, sub: 0x00, payload: Data([0x09]))], now: t0)
+        store.ingestSegments([K1GSegment(type: 0x09, sub: 0x00, payload: Data([0x05]))], now: t0.addingTimeInterval(0.110))
+        XCTAssertEqual(events.count, 2)
+        XCTAssertFalse(events[0].isDebouncedDuplicate)
+        XCTAssertFalse(events[1].isDebouncedDuplicate)
+        XCTAssertEqual(events[1].rawCode, 0x05)
+    }
+
+    func testCancelledValhallaRouteDoesNotFallbackToOSRM() {
+        XCTAssertFalse(OSRMAndOpenFreeMapProvider.shouldFallbackToOSRM(after: CancellationError(), taskCancelled: false))
+        XCTAssertFalse(OSRMAndOpenFreeMapProvider.shouldFallbackToOSRM(after: CellularHTTPError.cancelled, taskCancelled: false))
+        XCTAssertFalse(OSRMAndOpenFreeMapProvider.shouldFallbackToOSRM(after: CellularHTTPError.timeout, taskCancelled: true))
+        XCTAssertTrue(OSRMAndOpenFreeMapProvider.shouldFallbackToOSRM(after: CellularHTTPError.timeout, taskCancelled: false))
     }
 }

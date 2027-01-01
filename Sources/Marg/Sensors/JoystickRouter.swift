@@ -11,6 +11,9 @@
 
 import Combine
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 public final class JoystickRouter: ObservableObject {
@@ -77,8 +80,12 @@ public final class JoystickRouter: ObservableObject {
     public var onCycleVoiceMode: (() -> Void)?
     public var onRecenterMap: (() -> Void)?
     public var onScreenChanged: ((TripperDashScreen) -> Void)?
+    public var onRequestImmediateFrame: (() -> Void)?
+    public var phoneListCountProvider: ((MargPhoneSubTab) -> Int)?
 
     private var inactivityTask: Task<Void, Never>?
+    private var consecutiveMovingFixes: Int = 0
+    private var localSeq: UInt64 = 0
 
     public init() {}
 
@@ -114,9 +121,33 @@ public final class JoystickRouter: ObservableObject {
         }
         if !isIdleOverlayVisible {
             isIdleOverlayVisible = true
+            consecutiveMovingFixes = 0
             lastActionSummary = "Idle Clock Overlay"
             DashAuditLogger.shared.log("IDLE", "state=shown elapsed=\(Int(elapsed))s screen=\(rootScreen.logLabel)")
             onIdleStateChanged?(true)
+        }
+    }
+
+    /// Automatically dismisses the Idle Clock overlay once the bike sustains movement
+    /// (>= 1.0 m/s ≈ 3.6 km/h for 2 consecutive valid GPS fixes with acc < 25 m).
+    public func handleMovementSample(speedMps: Double, horizontalAccuracy: Double) {
+        guard isIdleOverlayVisible else {
+            consecutiveMovingFixes = 0
+            return
+        }
+        let validMovingFix = (horizontalAccuracy >= 0 && horizontalAccuracy < 25.0 && speedMps >= 1.0)
+        if validMovingFix {
+            consecutiveMovingFixes += 1
+            if consecutiveMovingFixes >= 2 {
+                consecutiveMovingFixes = 0
+                isIdleOverlayVisible = false
+                recordUserInteraction()
+                lastActionSummary = "Wake -> Moving"
+                DashAuditLogger.shared.log("IDLE", "state=dismissed_by_speed spdMs=\(String(format: "%.1f", speedMps)) accM=\(Int(horizontalAccuracy))")
+                onIdleStateChanged?(false)
+            }
+        } else {
+            consecutiveMovingFixes = 0
         }
     }
 
@@ -136,10 +167,52 @@ public final class JoystickRouter: ObservableObject {
         lastActionSummary = "Menu: \(TripperDashScreen.allCases[idx].rawValue)"
     }
 
-    public func handle(key: FiveWayJoystickKey, rawCode: UInt8 = 0) {
+    /// Primary entry point from `DashTelemetryStore` — logs `[INPUT-RX]` and `[INPUT-DECISION]`
+    /// unconditionally for EVERY press (including debounced duplicates and unmapped codes).
+    public func handleRawButtonEvent(_ event: JoystickRawButtonEvent) {
+        let startNs = DispatchTime.now().uptimeNanoseconds
         let screenBefore = rootScreen.logLabel
         let focusBefore = menuCursorIndex
-        let rawHex = DashAuditLogger.hex(Data([rawCode]))
+        let appState = Self.currentAppStateLabel()
+        let rxMs = Int64((event.rxDate.timeIntervalSince1970 * 1000.0).rounded())
+
+        DashAuditLogger.shared.log(
+            "INPUT-RX",
+            "seq=\(event.seq) rxMs=\(rxMs) dtPrevMs=\(event.dtPrevMs) tlv=\(event.tlvHex) payload=\(event.payloadHex) fullPkt=\(event.fullPktHex) screen=\(screenBefore) focus=\(focusBefore) idle=\(isIdleOverlayVisible) appState=\(appState)"
+        )
+
+        if event.isDebouncedDuplicate {
+            emitDecision(seq: event.seq, outcome: "dropped_debounce", action: "same_key_bounce", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
+            return
+        }
+
+        guard let key = event.mappedKey else {
+            emitDecision(seq: event.seq, outcome: "ignored_unmapped", action: "unmapped_code_\(String(format: "%02X", event.rawCode))", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
+            return
+        }
+
+        dispatchKey(key, rawCode: event.rawCode, seq: event.seq, focusBefore: focusBefore, startNs: startNs)
+    }
+
+    public func handle(key: FiveWayJoystickKey, rawCode: UInt8 = 0) {
+        localSeq &+= 1
+        let seq = localSeq
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        let screenBefore = rootScreen.logLabel
+        let focusBefore = menuCursorIndex
+        let rawHex = DashAuditLogger.fullHex(Data([rawCode]))
+        let rxMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+
+        DashAuditLogger.shared.log(
+            "INPUT-RX",
+            "seq=\(seq) rxMs=\(rxMs) dtPrevMs=-1 tlv=0900 payload=\(rawHex) fullPkt=\(rawHex) screen=\(screenBefore) focus=\(focusBefore) idle=\(isIdleOverlayVisible) appState=\(Self.currentAppStateLabel())"
+        )
+
+        dispatchKey(key, rawCode: rawCode, seq: seq, focusBefore: focusBefore, startNs: startNs)
+    }
+
+    private func dispatchKey(_ key: FiveWayJoystickKey, rawCode: UInt8, seq: UInt64, focusBefore: Int, startNs: UInt64) {
+        let rawHex = DashAuditLogger.fullHex(Data([rawCode]))
         let callVisible = isCallVisibleProvider?() ?? false
 
         // 0. Wake from Idle Clock overlay: consume the single wake press cleanly without opening a tile.
@@ -153,9 +226,9 @@ public final class JoystickRouter: ObservableObject {
                 rootScreen = .menu(selectedIndex: focusBefore)
             }
             lastActionSummary = "Wake -> Menu"
-            DashAuditLogger.shared.log("IDLE", "state=woken_by_input elapsed=\(elapsed)s key=\(key.rawValue)")
-            DashAuditLogger.shared.log("INPUT", "screen=\(screenBefore) rawHex=\(rawHex) action=wake_swallowed focusBefore=\(focusBefore) focusAfter=\(menuCursorIndex)")
+            DashAuditLogger.shared.log("IDLE", "state=woken_by_input elapsed=\(elapsed)s rawHex=\(rawHex)")
             onIdleStateChanged?(false)
+            emitDecision(seq: seq, outcome: "wake_swallowed", action: "wake_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             return
         }
 
@@ -167,12 +240,12 @@ public final class JoystickRouter: ObservableObject {
             case .up:
                 lastActionSummary = "Call: Answer (Up)"
                 onAnswerCall?()
-                logInput(screenBefore, rawHex, "call_answer", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "call_answer", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
                 return
             case .down:
                 lastActionSummary = "Call: Reject / End (Down)"
                 onRejectOrEndCall?()
-                logInput(screenBefore, rawHex, "call_reject", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "call_reject", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
                 return
             default:
                 break
@@ -187,42 +260,43 @@ public final class JoystickRouter: ObservableObject {
                 let next = (currentIdx + 1) % count
                 rootScreen = .menu(selectedIndex: next)
                 lastActionSummary = "Menu: \(TripperDashScreen.allCases[next].rawValue)"
-                logInput(screenBefore, rawHex, "menu_right", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "menu_right", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .left:
                 let next = (currentIdx + count - 1) % count
                 rootScreen = .menu(selectedIndex: next)
                 lastActionSummary = "Menu: \(TripperDashScreen.allCases[next].rawValue)"
-                logInput(screenBefore, rawHex, "menu_left", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "menu_left", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .down, .up:
                 let next = (currentIdx + 3) % count
                 rootScreen = .menu(selectedIndex: next)
                 lastActionSummary = "Menu: \(TripperDashScreen.allCases[next].rawValue)"
-                logInput(screenBefore, rawHex, "menu_row", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "menu_row", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .centerTap:
                 let chosen = TripperDashScreen.allCases[currentIdx]
                 selectScreen(chosen)
-                logInput(screenBefore, rawHex, "menu_open_\(chosen.rawValue)", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "menu_open_\(chosen.rawValue)", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .homeButton, .centerLongPress:
-                // Already at top-level menu; keep focus cleanly without jumping unexpectedly.
-                logInput(screenBefore, rawHex, "menu_home_noop", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "menu_home_noop", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
             }
             return
         }
 
-        // 3. Dedicated LHS Home / Back from any sibling screen -> return to `.menu`
-        if key == .homeButton || key == .centerLongPress {
+        // 3. Uniform Exit to 6-Function `.menu` from ANY sibling screen:
+        //    - Dedicated LHS Home/Back (`0x12` / `0x08` / `0x20`), long-press, OR `0x18` on all sub-screens.
+        //    - Stops active route ONLY when leaving `.navigation` via `exitNavigationToMenu()`.
+        if key == .homeButton || key == .centerLongPress || rawCode == 0x18 {
             if rootScreen == .navigation {
                 if let onExitNavigationToMenu {
                     onExitNavigationToMenu()
                 } else {
                     returnToMenu(selecting: .navigation)
                 }
-                logInput(screenBefore, rawHex, "exit_nav_to_menu", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "exit_nav_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             } else {
                 let current = activeScreen
                 returnToMenu(selecting: current)
                 onScreenChanged?(current)
-                logInput(screenBefore, rawHex, "back_to_menu", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "back_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             }
             return
         }
@@ -230,32 +304,32 @@ public final class JoystickRouter: ObservableObject {
         // 4. Context-Aware Sibling Screen Bindings
         switch rootScreen {
         case .menu:
-            break
+            emitDecision(seq: seq, outcome: "ignored_unmapped", action: "menu_fallthrough", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
 
         case .music:
             switch key {
             case .up:
                 lastActionSummary = "Music: Volume +"
                 onVolumeUp?()
-                logInput(screenBefore, rawHex, "music_vol_up", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "music_vol_up", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .down:
                 lastActionSummary = "Music: Volume -"
                 onVolumeDown?()
-                logInput(screenBefore, rawHex, "music_vol_down", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "music_vol_down", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .left:
                 lastActionSummary = "Music: Prev Track"
                 onPrevTrack?()
-                logInput(screenBefore, rawHex, "music_prev", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "music_prev", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .right:
                 lastActionSummary = "Music: Next Track"
                 onNextTrack?()
-                logInput(screenBefore, rawHex, "music_next", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "music_next", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .centerTap:
                 lastActionSummary = "Music: Play / Pause"
                 onTogglePlayPause?()
-                logInput(screenBefore, rawHex, "music_play_pause", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "music_play_pause", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             default:
-                break
+                emitDecision(seq: seq, outcome: "ignored_unmapped", action: "music_unmapped", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
             }
 
         case .navigation:
@@ -263,19 +337,19 @@ public final class JoystickRouter: ObservableObject {
             case .up:
                 lastActionSummary = "Nav: Zoom In"
                 onZoomIn?()
-                logInput(screenBefore, rawHex, "nav_zoom_in", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "nav_zoom_in", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .down:
                 lastActionSummary = "Nav: Zoom Out"
                 onZoomOut?()
-                logInput(screenBefore, rawHex, "nav_zoom_out", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "nav_zoom_out", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .left:
                 lastActionSummary = "Nav: Cycle Voice"
                 onCycleVoiceMode?()
-                logInput(screenBefore, rawHex, "nav_cycle_voice", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "nav_cycle_voice", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .right:
                 lastActionSummary = "Nav: Recenter"
                 onRecenterMap?()
-                logInput(screenBefore, rawHex, "nav_recenter", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "nav_recenter", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .centerTap:
                 lastActionSummary = "Nav: Exit Route"
                 if let onExitNavigationToMenu {
@@ -283,9 +357,9 @@ public final class JoystickRouter: ObservableObject {
                 } else {
                     returnToMenu(selecting: .navigation)
                 }
-                logInput(screenBefore, rawHex, "nav_center_exit_route", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "nav_center_exit_route", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             default:
-                break
+                emitDecision(seq: seq, outcome: "ignored_unmapped", action: "nav_unmapped", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
             }
 
         case .phone:
@@ -296,7 +370,7 @@ public final class JoystickRouter: ObservableObject {
                     phoneSubTab = tabs[(idx + tabs.count - 1) % tabs.count]
                     phoneListCursor = 0
                     lastActionSummary = "Phone: \(phoneSubTab.rawValue)"
-                    logInput(screenBefore, rawHex, "phone_tab_left", focusBefore)
+                    emitDecision(seq: seq, outcome: "handled", action: "phone_tab_left", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
                 }
             case .right:
                 let tabs = MargPhoneSubTab.allCases
@@ -304,7 +378,7 @@ public final class JoystickRouter: ObservableObject {
                     phoneSubTab = tabs[(idx + 1) % tabs.count]
                     phoneListCursor = 0
                     lastActionSummary = "Phone: \(phoneSubTab.rawValue)"
-                    logInput(screenBefore, rawHex, "phone_tab_right", focusBefore)
+                    emitDecision(seq: seq, outcome: "handled", action: "phone_tab_right", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
                 }
             case .up:
                 if phoneSubTab == .incoming {
@@ -314,7 +388,7 @@ public final class JoystickRouter: ObservableObject {
                     phoneListCursor = max(0, phoneListCursor - 1)
                     lastActionSummary = "Phone: Scroll Up"
                 }
-                logInput(screenBefore, rawHex, "phone_up", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "phone_up", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .down:
                 if phoneSubTab == .incoming {
                     lastActionSummary = "Phone: End Call"
@@ -323,15 +397,21 @@ public final class JoystickRouter: ObservableObject {
                     phoneListCursor = min(9, phoneListCursor + 1)
                     lastActionSummary = "Phone: Scroll Down"
                 }
-                logInput(screenBefore, rawHex, "phone_down", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "phone_down", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .centerTap:
-                if phoneSubTab != .incoming {
+                let itemCount = phoneListCountProvider?(phoneSubTab) ?? 0
+                if phoneSubTab != .incoming && itemCount > 0 {
                     lastActionSummary = "Phone: Call Back"
                     onPhoneCallBack?(phoneSubTab, phoneListCursor)
-                    logInput(screenBefore, rawHex, "phone_callback", focusBefore)
+                    emitDecision(seq: seq, outcome: "handled", action: "phone_callback", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
+                } else {
+                    // OEM-safe exit: when Incoming or Recent/Missed list is empty, short 0x05 returns to menu(2) without touching 0x12.
+                    returnToMenu(selecting: .phone)
+                    onScreenChanged?(.phone)
+                    emitDecision(seq: seq, outcome: "handled", action: "phone_select_back_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
                 }
             default:
-                break
+                emitDecision(seq: seq, outcome: "ignored_unmapped", action: "phone_unmapped", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
             }
 
         case .tpms:
@@ -339,35 +419,71 @@ public final class JoystickRouter: ObservableObject {
             case .up, .down:
                 showTPMSInBar.toggle()
                 lastActionSummary = showTPMSInBar ? "TPMS: bar" : "TPMS: PSI"
-                logInput(screenBefore, rawHex, "tpms_unit_toggle", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "tpms_unit_toggle", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .left:
                 cycleSibling(delta: -1)
-                logInput(screenBefore, rawHex, "tpms_prev_screen", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "tpms_prev_screen", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .right:
                 cycleSibling(delta: 1)
-                logInput(screenBefore, rawHex, "tpms_next_screen", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "tpms_next_screen", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .centerTap:
-                lastActionSummary = "TPMS: Refresh"
-                logInput(screenBefore, rawHex, "tpms_refresh", focusBefore)
+                // OEM-safe exit: 0x05 returns to menu(5) without triggering RE's 0x12 modal.
+                returnToMenu(selecting: .tpms)
+                onScreenChanged?(.tpms)
+                emitDecision(seq: seq, outcome: "handled", action: "tpms_back_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             default:
-                break
+                emitDecision(seq: seq, outcome: "ignored_unmapped", action: "tpms_unmapped", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
             }
 
         case .weather, .obd:
             switch key {
             case .left:
                 cycleSibling(delta: -1)
-                logInput(screenBefore, rawHex, "sibling_prev", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "sibling_prev", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .right:
                 cycleSibling(delta: 1)
-                logInput(screenBefore, rawHex, "sibling_next", focusBefore)
+                emitDecision(seq: seq, outcome: "handled", action: "sibling_next", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .centerTap:
-                lastActionSummary = "\(activeScreen.rawValue): Refresh"
-                logInput(screenBefore, rawHex, "sibling_refresh", focusBefore)
+                // OEM-safe exit: 0x05 returns directly to .menu(selectedIndex:) without triggering RE's 0x12 modal.
+                let current = activeScreen
+                returnToMenu(selecting: current)
+                onScreenChanged?(current)
+                emitDecision(seq: seq, outcome: "handled", action: "sibling_back_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             default:
-                break
+                emitDecision(seq: seq, outcome: "ignored_unmapped", action: "sibling_unmapped", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
             }
         }
+    }
+
+    private func emitDecision(
+        seq: UInt64,
+        outcome: String,
+        action: String,
+        focusBefore: Int,
+        startNs: UInt64,
+        dirtyFrame: Bool
+    ) {
+        let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000)
+        DashAuditLogger.shared.log(
+            "INPUT-DECISION",
+            "seq=\(seq) outcome=\(outcome) action=\(action) focusBefore=\(focusBefore) focusAfter=\(menuCursorIndex) next=\(rootScreen.logLabel) procMs=\(elapsedMs) dirtyFrame=\(dirtyFrame)"
+        )
+        if dirtyFrame {
+            onRequestImmediateFrame?()
+        }
+    }
+
+    private static func currentAppStateLabel() -> String {
+        #if canImport(UIKit)
+        switch UIApplication.shared.applicationState {
+        case .active: return "fg"
+        case .inactive: return "inactive"
+        case .background: return "bg"
+        @unknown default: return "unknown"
+        }
+        #else
+        return "fg"
+        #endif
     }
 
     public func selectScreen(_ screen: TripperDashScreen) {
@@ -382,12 +498,5 @@ public final class JoystickRouter: ObservableObject {
         guard let idx = screens.firstIndex(of: activeScreen) else { return }
         let next = screens[(idx + delta + screens.count) % screens.count]
         selectScreen(next)
-    }
-
-    private func logInput(_ screenBefore: String, _ rawHex: String, _ action: String, _ focusBefore: Int) {
-        DashAuditLogger.shared.log(
-            "INPUT",
-            "screen=\(screenBefore) rawHex=\(rawHex) action=\(action) focusBefore=\(focusBefore) focusAfter=\(menuCursorIndex) next=\(rootScreen.logLabel)"
-        )
     }
 }

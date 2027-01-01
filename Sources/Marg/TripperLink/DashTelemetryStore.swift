@@ -12,6 +12,40 @@
 import Combine
 import Foundation
 
+public struct JoystickRawButtonEvent: Equatable, Sendable {
+    public let seq: UInt64
+    public let rxDate: Date
+    public let dtPrevMs: Int
+    public let tlvHex: String
+    public let payloadHex: String
+    public let fullPktHex: String
+    public let rawCode: UInt8
+    public let mappedKey: FiveWayJoystickKey?
+    public let isDebouncedDuplicate: Bool
+
+    public init(
+        seq: UInt64,
+        rxDate: Date,
+        dtPrevMs: Int,
+        tlvHex: String,
+        payloadHex: String,
+        fullPktHex: String,
+        rawCode: UInt8,
+        mappedKey: FiveWayJoystickKey?,
+        isDebouncedDuplicate: Bool
+    ) {
+        self.seq = seq
+        self.rxDate = rxDate
+        self.dtPrevMs = dtPrevMs
+        self.tlvHex = tlvHex
+        self.payloadHex = payloadHex
+        self.fullPktHex = fullPktHex
+        self.rawCode = rawCode
+        self.mappedKey = mappedKey
+        self.isDebouncedDuplicate = isDebouncedDuplicate
+    }
+}
+
 public struct BikeInboundTelemetry: Equatable, Sendable {
     public var speedKmh: Double = 0.0
     public var rpm: Int = 0
@@ -40,9 +74,15 @@ public final class DashTelemetryStore: ObservableObject {
 
     /// Fired on every valid debounced 5-way joystick press (raw code + mapped key).
     public var onJoystickKey: ((FiveWayJoystickKey, UInt8) -> Void)?
+    /// Fired unconditionally on EVERY `09 00` button TLV (including debounced/unmapped presses) for audit logging & routing.
+    public var onRawButtonEvent: ((JoystickRawButtonEvent) -> Void)?
     /// Fired immediately on EVERY `09 00` byte so the socket echoes `06 80 <code>` ACK.
     public var onRequireButtonAck: ((UInt8) -> Void)?
 
+    /// Per-same-key hardware bounce debounce (45 ms). Different keys pressed immediately after are never dropped.
+    public static let sameKeyDebounceSec: TimeInterval = 0.045
+
+    private var inputSeq: UInt64 = 0
     private var lastAnyButtonTime: Date = .distantPast
     private var lastButtonTimeByCode: [UInt8: Date] = [:]
 
@@ -51,23 +91,24 @@ public final class DashTelemetryStore: ObservableObject {
     public func resetSessionCounters() {
         rxPacketCount = 0
         lastRxTimestamp = .distantPast
+        inputSeq = 0
         lastAnyButtonTime = .distantPast
         lastButtonTimeByCode.removeAll()
     }
 
-    public func ingestSegments(_ segments: [K1GSegment]) {
+    public func ingestSegments(_ segments: [K1GSegment], rawDatagram: Data = Data(), now: Date = Date()) {
         rxPacketCount += 1
-        lastRxTimestamp = Date()
+        lastRxTimestamp = now
 
         var updated = telemetry
         var telemetryChanged = false
 
         for seg in segments {
-            // 1. Handlebar 5-Way Joystick events (`09 00 0001 XX`)
+            // 1. Handlebar 5-Way Joystick events (`09 00 0001 XX`) — handles coalesced multi-TLV packets cleanly
             if seg.type == K1GConstants.SegType.button.rawValue && seg.sub == 0x00,
                let code = seg.payload.last {
                 onRequireButtonAck?(code)
-                handleDebouncedButtonCode(code)
+                handleButtonSegment(seg, code: code, rawDatagram: rawDatagram, now: now)
                 continue
             }
 
@@ -142,34 +183,63 @@ public final class DashTelemetryStore: ObservableObject {
         }
     }
 
-    private func handleDebouncedButtonCode(_ code: UInt8) {
-        let now = Date()
-        // Global cross-axis cooldown prevents thumbstick diagonal bounce from double-firing.
-        if now.timeIntervalSince(lastAnyButtonTime) < 0.18 {
-            return
-        }
-        if let prev = lastButtonTimeByCode[code], now.timeIntervalSince(prev) < K1GConstants.buttonDebounceSec {
-            return
-        }
+    private func handleButtonSegment(_ seg: K1GSegment, code: UInt8, rawDatagram: Data, now: Date) {
+        inputSeq &+= 1
+        let dtPrevMs = (lastAnyButtonTime == .distantPast)
+            ? -1
+            : max(0, Int((now.timeIntervalSince(lastAnyButtonTime) * 1000.0).rounded()))
         lastAnyButtonTime = now
-        lastButtonTimeByCode[code] = now
 
-        let mapped: (FiveWayJoystickKey, String)
+        let isDup: Bool
+        if let prev = lastButtonTimeByCode[code], now.timeIntervalSince(prev) < Self.sameKeyDebounceSec {
+            isDup = true
+        } else {
+            isDup = false
+            lastButtonTimeByCode[code] = now
+        }
+
+        let mapped: (FiveWayJoystickKey, String)?
         switch code {
         case 0x06, 0x16: mapped = (.up, "09 00 \(String(format: "%02X", code)) (UP)")
         case 0x07, 0x15: mapped = (.down, "09 00 \(String(format: "%02X", code)) (DOWN)")
         case 0x0A, 0x14: mapped = (.left, "09 00 \(String(format: "%02X", code)) (LEFT)")
         case 0x09, 0x13: mapped = (.right, "09 00 \(String(format: "%02X", code)) (RIGHT)")
-        case 0x05, 0x18: mapped = (.centerTap, "09 00 \(String(format: "%02X", code)) (CENTER)")
+        case 0x05, 0x18: mapped = (.centerTap, "09 00 \(String(format: "%02X", code)) (CENTER/BACK)")
         case 0x08, 0x12, 0x20: mapped = (.homeButton, "09 00 \(String(format: "%02X", code)) (LHS HOME)")
         default:
-            let rawHex = String(format: "09 00 %02X (UNMAPPED)", code)
-            lastJoystickLabel = rawHex
-            MargSanitizedLogger.warning("[Joystick] \(rawHex)")
-            return
+            mapped = nil
         }
 
-        lastJoystickLabel = mapped.1
-        onJoystickKey?(mapped.0, code)
+        let tlvHex = String(format: "%02X%02X", seg.type, seg.sub)
+        let payloadHex = DashAuditLogger.fullHex(seg.payload)
+        let fullPktHex = rawDatagram.isEmpty ? payloadHex : DashAuditLogger.fullHex(rawDatagram)
+
+        let event = JoystickRawButtonEvent(
+            seq: inputSeq,
+            rxDate: now,
+            dtPrevMs: dtPrevMs,
+            tlvHex: tlvHex,
+            payloadHex: payloadHex,
+            fullPktHex: fullPktHex,
+            rawCode: code,
+            mappedKey: mapped?.0,
+            isDebouncedDuplicate: isDup
+        )
+
+        if let mapped {
+            if !isDup {
+                lastJoystickLabel = mapped.1
+            }
+        } else {
+            let rawLabel = String(format: "09 00 %02X (UNMAPPED)", code)
+            lastJoystickLabel = rawLabel
+            MargSanitizedLogger.warning("[Joystick] \(rawLabel)")
+        }
+
+        if let onRawButtonEvent {
+            onRawButtonEvent(event)
+        } else if !isDup, let mapped {
+            onJoystickKey?(mapped.0, code)
+        }
     }
 }

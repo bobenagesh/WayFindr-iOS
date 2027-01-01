@@ -38,7 +38,8 @@ public final class DashAuditLogger: @unchecked Sendable {
 
     private let logsDirectory: URL
     private let fileDateFormatter: DateFormatter
-    private let secretRegex: NSRegularExpression?
+    private let querySecretRegex: NSRegularExpression?
+    private let bareSecretRegex: NSRegularExpression?
 
     // Queue-isolated I/O state
     private var activeFileURL: URL?
@@ -73,8 +74,12 @@ public final class DashAuditLogger: @unchecked Sendable {
         ff.dateFormat = "yyyy-MM-dd_HH-mm-ss"
         self.fileDateFormatter = ff
 
-        self.secretRegex = try? NSRegularExpression(
-            pattern: "(?i)(key|api_key|apikey|access_token)=[^&\\s\"']+",
+        self.querySecretRegex = try? NSRegularExpression(
+            pattern: "(?i)([?&])(key|api_key|apikey|access_token)=[^&\\s\"']+",
+            options: []
+        )
+        self.bareSecretRegex = try? NSRegularExpression(
+            pattern: "(?i)\\b(api_key|apikey|access_token)=[^&\\s\"']+",
             options: []
         )
 
@@ -121,9 +126,16 @@ public final class DashAuditLogger: @unchecked Sendable {
     }
 
     public func redactSecrets(in text: String) -> String {
-        guard let regex = secretRegex else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "$1=REDACTED")
+        var result = text
+        if let queryRegex = querySecretRegex {
+            let range = NSRange(result.startIndex..., in: result)
+            result = queryRegex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: "$1$2=REDACTED")
+        }
+        if let bareRegex = bareSecretRegex {
+            let range = NSRange(result.startIndex..., in: result)
+            result = bareRegex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: "$1=REDACTED")
+        }
+        return result
     }
 
     public static func fullHex(_ data: Data) -> String {

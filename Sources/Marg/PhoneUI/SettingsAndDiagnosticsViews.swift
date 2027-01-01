@@ -168,11 +168,16 @@ public struct SettingsView: View {
                         }
                         Text(
                             appearance.dashBasemap.isMapKit
-                                ? "Apple MapKit uses system networking: on offline RE_* Wi-Fi without a blank-Router manual IP in iOS Wi-Fi settings, snapshots typically time out and drop back to the 100 m grid."
+                                ? "Apple MapKit renders via iOS GPU and pauses when the phone locks; use CARTO or OpenStreetMap for locked-screen riding."
                                 : "CARTO & OpenStreetMap (tile.openstreetmap.org) load automatically over mobile data via NWConnection while connected to offline RE_* Wi-Fi."
                         )
                         .font(MargTypography.poppins(10.5))
                         .foregroundStyle(.secondary)
+                        if appearance.dashBasemap.cartoStyle != nil && MapTileConfig.cartoAPIKey == nil {
+                            Text("Map key missing in this build — configure CARTO_API_KEY in CI or use OSM Standard / Apple MapKit.")
+                                .font(MargTypography.poppins(10.5, weight: .semibold))
+                                .foregroundStyle(.orange)
+                        }
                     }
 
                     if appearance.dashBasemap.isMapKit {

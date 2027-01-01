@@ -361,7 +361,6 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
         guard isNavigating else { return }
         rerouteTask?.cancel()
         rerouteTask = nil
-        rerouteRequestID &+= 1
         consecutiveOffRouteFixes = 0
         isNavigating = false
         dashboard?.isNavigating = false
@@ -388,6 +387,12 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
 
     public nonisolated static func shouldAcceptReroute(requestID: UInt64, latestRequestID: UInt64) -> Bool {
         requestID == latestRequestID
+    }
+
+    /// Accuracy-aware off-route threshold: clamped to 40–65 m so divided highways don't thrash reroutes.
+    public nonisolated static func offRouteThresholdMeters(horizontalAccuracy: Double) -> Double {
+        let acc = max(0.0, horizontalAccuracy)
+        return max(40.0, min(65.0, acc * 2.5))
     }
 
     /// Applies a completed route/reroute only if `requestID` matches the latest monotonic request.
@@ -425,7 +430,7 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
 
         do {
             let route = try await mapProvider.calculateRoute(from: origin, to: destination)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isNavigating else { return }
             let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000.0)
             let applied = applyRerouteResult(route, requestID: requestID)
             DashAuditLogger.shared.log(
@@ -519,17 +524,18 @@ public final class NavigationCoordinator: NSObject, ObservableObject {
                 speakCurrentStepIfNeeded()
             }
 
-            // Responsive reroute hysteresis: > 28 m off-route for 2 consecutive valid moving fixes (acc < 25 m, speed > 1.5 m/s), 6 s cooldown.
+            // Accuracy-aware reroute hysteresis: > max(40, min(65, acc * 2.5)) m for 3 consecutive valid moving fixes (acc < 25 m, speed > 1.5 m/s), 12 s cooldown.
             let minDistToPolyline = nearestDistanceMeters(from: location, polyline: route.polyline)
+            let thresholdM = Self.offRouteThresholdMeters(horizontalAccuracy: location.horizontalAccuracy)
             let validFix = (location.horizontalAccuracy >= 0 && location.horizontalAccuracy < 25.0 && location.speed > 1.5)
-            if validFix && minDistToPolyline > 28.0 {
+            if validFix && minDistToPolyline > thresholdM {
                 consecutiveOffRouteFixes += 1
-            } else if minDistToPolyline <= 20.0 {
+            } else if minDistToPolyline <= thresholdM {
                 consecutiveOffRouteFixes = 0
             }
 
-            if consecutiveOffRouteFixes >= 2,
-               Date().timeIntervalSince(lastRerouteAt) >= 6.0,
+            if consecutiveOffRouteFixes >= 3,
+               Date().timeIntervalSince(lastRerouteAt) >= 12.0,
                let dest = activeDestination {
                 isOffRoute = true
                 lastRerouteAt = Date()

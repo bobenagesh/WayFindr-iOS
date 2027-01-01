@@ -262,6 +262,10 @@ public final class CellularTileFetcher: @unchecked Sendable {
     private var failedUntil: [TileKey: Date] = [:]
     private var didLogUnconfiguredURL = false
 
+    // Lock-protected counter batched per frame so 25 tiles x 10 fps avoids 250 GCD dispatches/sec
+    private let memHitLock = NSLock()
+    private var pendingMemHits = 0
+
     // 1 Hz metrics (queue-isolated)
     private var memHits = 0
     private var diskHits = 0
@@ -317,6 +321,18 @@ public final class CellularTileFetcher: @unchecked Sendable {
             guard let self, self.activeKind != kind else { return }
             self.activeKind = kind
             self.didLogUnconfiguredURL = false
+            self.memHitLock.lock()
+            self.pendingMemHits = 0
+            self.memHitLock.unlock()
+            self.memHits = 0
+            self.diskHits = 0
+            self.revalidated304 = 0
+            self.cacheMisses = 0
+            self.fetchOK = 0
+            self.fetchFail = 0
+            self.lastAttemptStatus = 0
+            self.lastError = "none"
+            self.lastDrawn = 0
             self.cancelAllLocked()
         }
     }
@@ -326,10 +342,9 @@ public final class CellularTileFetcher: @unchecked Sendable {
         guard key.kind.policy.usesCellularNWConnection else { return nil }
         let cacheKey = Self.cacheKeyString(key)
         if let hit = memoryCache.object(forKey: cacheKey) {
-            queue.async { [weak self] in
-                self?.memHits += 1
-                self?.maybeLogSummaryLocked()
-            }
+            memHitLock.lock()
+            pendingMemHits += 1
+            memHitLock.unlock()
             return hit
         }
         let gen = currentGeneration
@@ -507,9 +522,17 @@ public final class CellularTileFetcher: @unchecked Sendable {
         UIGraphicsPopContext()
         context.restoreGState()
 
+        let frameHits: Int
+        memHitLock.lock()
+        frameHits = pendingMemHits
+        pendingMemHits = 0
+        memHitLock.unlock()
+
         queue.async { [weak self] in
-            self?.lastDrawn = drawn
-            self?.maybeLogSummaryLocked()
+            guard let self else { return }
+            self.memHits += frameHits
+            self.lastDrawn = drawn
+            self.maybeLogSummaryLocked()
         }
         return drawn
     }

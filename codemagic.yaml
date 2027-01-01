@@ -79,6 +79,26 @@ workflows:
           xcodegen generate --spec project.yml
           grep -q "NSLocationWhenInUseUsageDescription" Resources/Info.plist
           echo "Verified Resources/Info.plist preserved intact after xcodegen."
+      - name: Inject CARTO_API_KEY into Info.plist
+        script: |
+          set -euo pipefail
+          if [ -z "${CARTO_API_KEY:-}" ]; then
+            echo "Error: CARTO_API_KEY environment variable is empty. Add CARTO_API_KEY to Codemagic environment variables before building." >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os, plistlib
+          plist_path = "Resources/Info.plist"
+          key = os.environ["CARTO_API_KEY"].strip()
+          if not key:
+              raise SystemExit("Error: CARTO_API_KEY is empty after stripping whitespace.")
+          with open(plist_path, "rb") as f:
+              data = plistlib.load(f)
+          data["MAP_TILE_API_KEY"] = key
+          with open(plist_path, "wb") as f:
+              plistlib.dump(data, f, fmt=plistlib.FMT_XML)
+          PY
+          plutil -lint Resources/Info.plist
       - name: Build Saarathi IPA (Real iPhone / Sideload)
         script: |
           set -euo pipefail

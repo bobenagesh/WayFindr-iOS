@@ -111,6 +111,14 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         snapshotLock.unlock()
     }
 
+    /// Triggers one immediate off-cadence encode/transmit pass on UI state changes (e.g., joystick press)
+    /// so the dash reflects input without waiting up to 100 ms for the next 10 fps tick.
+    public func requestImmediateFrame() {
+        renderQueue.async { [weak self] in
+            self?.renderNextFrame()
+        }
+    }
+
     public func adjustMapZoom(delta: Int) {
         renderQueue.async { [weak self] in
             guard let self else { return }
@@ -506,6 +514,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         ctx.saveGState()
         let anchor = CGPoint(x: fullRect.midX, y: 195)
         let metersPerPx = max(0.75, 3.0 / mapZoomScale)
+        var basemapTilesDrawn = 0
 
         if let rider = nav.riderCoordinate {
             let cosLat = cos(rider.latitude * .pi / 180.0)
@@ -548,7 +557,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             let basemap = snapshot.dashBasemap
             if basemap.isRasterTileProvider {
                 tileFetcher.setActiveKind(basemap)
-                _ = tileFetcher.drawTilesHeadingUp(
+                basemapTilesDrawn = tileFetcher.drawTilesHeadingUp(
                     in: ctx,
                     kind: basemap,
                     centerLat: rider.latitude,
@@ -689,8 +698,15 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             ctx.restoreGState()
         }
 
-        // 4. Un-rotated bottom safe-area attribution text (CARTO, OSM Standard, or Apple Maps legal notice)
-        let showAttr = !snapshot.dashBasemap.isMapKit || snapshot.showMapKitLegalNotice
+        // 4. Un-rotated bottom safe-area attribution text (CARTO, OSM Standard, or Apple Maps legal notice).
+        // Never draw CARTO attribution when CARTO is unconfigured and zero tiles were drawn.
+        let isUnconfiguredCarto = (snapshot.dashBasemap.cartoStyle != nil && MapTileConfig.cartoAPIKey == nil && basemapTilesDrawn == 0)
+        let showAttr: Bool
+        if snapshot.dashBasemap.isMapKit {
+            showAttr = snapshot.showMapKitLegalNotice
+        } else {
+            showAttr = !isUnconfiguredCarto && basemapTilesDrawn > 0
+        }
         if showAttr {
             drawText(
                 snapshot.dashBasemap.policy.attributionText,
@@ -869,7 +885,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         drawText("Next >", in: nextRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(11, weight: .bold), color: palette.primaryText, alignment: .center)
         drawText("Vol \(snapshot.volumePercent)%", in: volRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(10.5, weight: .bold), color: palette.accentBlue, alignment: .center)
 
-        drawText("Up/Down: Volume  •  Left/Right: Song  •  Home: Menu", in: CGRect(x: 40, y: fullRect.maxY - 30, width: fullRect.width - 80, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
+        drawText("▲/▼ Vol  •  ◀/▶ Track  •  ● Play  •  ⌂/Back: Menu", in: CGRect(x: 40, y: fullRect.maxY - 30, width: fullRect.width - 80, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
     }
 
     // MARK: 3. Phone Screen (Incoming / Recent / Missed Calls Tabs + Joystick Hints)
@@ -960,7 +976,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             }
         }
 
-        drawText("◀/▶ Tabs  •  ▲/▼ Scroll  •  ● Call Back  •  ⌂ Menu", in: CGRect(x: 40, y: CGFloat(height) - 26, width: fullW - 80, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
+        drawText("◀/▶ Tabs  •  ▲/▼ Scroll  •  ●/Back: Menu", in: CGRect(x: 40, y: CGFloat(height) - 26, width: fullW - 80, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
     }
 
     // MARK: 4. Weather Screen (iOS Weather Live Atmospheric Effects)
@@ -1131,6 +1147,8 @@ public final class TFTDisplayEngine: @unchecked Sendable {
                 ctx.fillEllipse(in: CGRect(x: dotX - 3, y: bar.midY - 3, width: 6, height: 6))
             }
         }
+
+        drawText("●/Back: Menu  •  ◀/▶: Switch", in: CGRect(x: 40, y: fullRect.maxY - 26, width: fullRect.width - 80, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
     }
 
     // MARK: 5. OBD-II & OSM Maps Vehicle Telemetry Screen (Zero When OBD Disconnected)
@@ -1161,6 +1179,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         if let fuelPoi = snapshot.osmRoad.nearestFuelLabel {
             drawText(fuelPoi, in: CGRect(x: osmRect.minX + 8, y: osmRect.minY + 50, width: osmRect.width - 16, height: 16), font: MargTypography.uiPoppins(10.5, weight: .regular), color: palette.mutedText, alignment: .center)
         }
+        drawText("●/Back: Menu  •  ◀/▶: Switch", in: CGRect(x: 40, y: fullRect.maxY - 26, width: fullRect.width - 80, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
     }
 
     // MARK: 6. TPMS Screen (32 PSI Recommended Baseline + PSI/bar Toggle)
@@ -1175,6 +1194,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         drawTPMSCard(in: ctx, rect: rightBox, title: "REAR", reading: snapshot.rearTPMS, alert: snapshot.rearAlert, showBar: snapshot.showTPMSInBar, palette: palette)
 
         drawCenteredText("Recommended: \(Int(snapshot.recommendedPSI)) PSI (±2 Normal)", y: circle.maxY - 58, circle: circle, font: MargTypography.uiPoppins(11, weight: .medium), color: palette.mutedText)
+        drawCenteredText("▲/▼ PSI/bar  •  ●/Back: Menu  •  ◀/▶: Switch", y: circle.maxY - 30, circle: circle, font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText)
     }
 
     private func drawTPMSCard(in ctx: CGContext, rect: CGRect, title: String, reading: TPMSReading?, alert: TPMSAlertLevel, showBar: Bool, palette: TFTPalette) {
