@@ -650,25 +650,69 @@ final class MargCoreTests: XCTestCase {
     }
 
     @MainActor
-    func testOemSafe0x05And0x18ExitWithout0x12AndRapid09To05At110ms() {
+    func testOemSafe0x18BackToMenuAnd0x05PrimaryActionsAndMusicMediaBarRelease() {
         let router = JoystickRouter()
-        router.phoneListCountProvider = { _ in 0 }
-
-        // 0x05 exits music, obd, tpms, weather, and phone (empty/incoming) directly to .menu without needing 0x12
-        let oemSafeTargets: [(TripperDashScreen, Int)] = [(.music, 1), (.phone, 2), (.weather, 3), (.obd, 4), (.tpms, 5)]
-        for (screen, idx) in oemSafeTargets {
-            router.selectScreen(screen)
-            router.handle(key: .centerTap, rawCode: 0x05)
-            XCTAssertEqual(router.rootScreen, .menu(selectedIndex: idx), "0x05 must exit \(screen.rawValue) to menu(\(idx))")
+        var playPauseCount = 0
+        var phoneCallbackCount = 0
+        var leavingMusicCount = 0
+        var navExitCount = 0
+        router.onTogglePlayPause = { playPauseCount += 1 }
+        router.onPhoneCallBack = { _, _ in phoneCallbackCount += 1 }
+        router.onLeavingMusic = { leavingMusicCount += 1 }
+        router.onExitNavigationToMenu = {
+            navExitCount += 1
+            router.returnToMenu(selecting: .navigation)
         }
 
-        // 09 -> 05 at 110 ms MUST NOT be dropped by per-same-key debounce
+        // 1. 0x18 (Hold Menu) returns to .menu(selectedIndex:) from ALL 6 sibling screens
+        let allSiblings: [(TripperDashScreen, Int)] = [
+            (.navigation, 0), (.music, 1), (.phone, 2), (.weather, 3), (.obd, 4), (.tpms, 5)
+        ]
+        for (screen, idx) in allSiblings {
+            router.selectScreen(screen)
+            router.handle(key: .centerTap, rawCode: 0x18)
+            XCTAssertEqual(router.rootScreen, .menu(selectedIndex: idx), "0x18 must exit \(screen.rawValue) to menu(\(idx))")
+        }
+        XCTAssertEqual(navExitCount, 1)
+        XCTAssertEqual(leavingMusicCount, 1, "Leaving music -> .menu via 0x18 must trigger 05 17 AA release")
+
+        // 2. 0x05 on Music triggers play/pause (NOT music_back_to_menu)
+        router.selectScreen(.music)
+        router.handle(key: .centerTap, rawCode: 0x05)
+        XCTAssertEqual(router.rootScreen, .music)
+        XCTAssertEqual(playPauseCount, 1)
+
+        // 3. Leaving Music -> Idle also triggers 05 17 AA release
+        let t0 = Date(timeIntervalSince1970: 50_000)
+        router.idleTimeoutSeconds = 30.0
+        router.recordUserInteraction(now: t0)
+        router.evaluateIdleTransition(now: t0.addingTimeInterval(35.0))
+        XCTAssertTrue(router.isIdleOverlayVisible)
+        XCTAssertEqual(leavingMusicCount, 2, "Entering Idle from Music must trigger 05 17 AA release")
+        router.isIdleOverlayVisible = false
+
+        // 4. 0x05 on Phone exits ONLY when empty, and calls back when a row exists
+        router.phoneListCountProvider = { _ in 0 }
+        router.selectScreen(.phone)
+        router.phoneSubTab = .recent
+        router.handle(key: .centerTap, rawCode: 0x05)
+        XCTAssertEqual(router.rootScreen, .menu(selectedIndex: 2))
+        XCTAssertEqual(phoneCallbackCount, 0)
+
+        router.phoneListCountProvider = { _ in 2 }
+        router.selectScreen(.phone)
+        router.phoneSubTab = .recent
+        router.handle(key: .centerTap, rawCode: 0x05)
+        XCTAssertEqual(router.rootScreen, .phone)
+        XCTAssertEqual(phoneCallbackCount, 1)
+
+        // 5. 09 -> 05 at 110 ms MUST NOT be dropped by per-same-key debounce
         let store = DashTelemetryStore()
         var events: [JoystickRawButtonEvent] = []
         store.onRawButtonEvent = { events.append($0) }
-        let t0 = Date(timeIntervalSince1970: 40_000)
-        store.ingestSegments([K1GSegment(type: 0x09, sub: 0x00, payload: Data([0x09]))], now: t0)
-        store.ingestSegments([K1GSegment(type: 0x09, sub: 0x00, payload: Data([0x05]))], now: t0.addingTimeInterval(0.110))
+        let t1 = Date(timeIntervalSince1970: 40_000)
+        store.ingestSegments([K1GSegment(type: 0x09, sub: 0x00, payload: Data([0x09]))], now: t1)
+        store.ingestSegments([K1GSegment(type: 0x09, sub: 0x00, payload: Data([0x05]))], now: t1.addingTimeInterval(0.110))
         XCTAssertEqual(events.count, 2)
         XCTAssertFalse(events[0].isDebouncedDuplicate)
         XCTAssertFalse(events[1].isDebouncedDuplicate)

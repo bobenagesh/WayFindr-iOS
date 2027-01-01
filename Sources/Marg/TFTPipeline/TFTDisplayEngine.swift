@@ -393,16 +393,18 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             )
             let isSelected = (idx == snapshot.menuCursorIndex)
             let bg = isSelected
-                ? palette.accentBlue.withAlphaComponent(0.36)
-                : UIColor(white: 1.0, alpha: snapshot.isLightTheme ? 0.12 : 0.14)
+                ? palette.accentBlue.withAlphaComponent(snapshot.isLightTheme ? 0.24 : 0.36)
+                : palette.cardFill
             fillRoundedRect(ctx, rect: rect, radius: 15, color: bg)
-            ctx.setStrokeColor((isSelected ? palette.accentBlue : UIColor.white.withAlphaComponent(0.18)).cgColor)
+            ctx.setStrokeColor((isSelected ? palette.accentBlue : palette.mutedText.withAlphaComponent(0.32)).cgColor)
             ctx.setLineWidth(isSelected ? 2.4 : 1.0)
             ctx.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 15).cgPath)
             ctx.strokePath()
 
-            // Unified monochrome SF Symbol icon across all 6 tiles (no mixed emoji colors)
-            let iconTint: UIColor = isSelected ? .white : UIColor(white: 0.90, alpha: 1.0)
+            // Unified monochrome SF Symbol icon across all 6 tiles (high contrast in both Light and Dark themes)
+            let iconTint: UIColor = isSelected
+                ? (snapshot.isLightTheme ? palette.accentBlue : .white)
+                : palette.primaryText
             if let symImg = UIImage(systemName: menuSymbolName(for: screen), withConfiguration: symbolConfig)?
                 .withTintColor(iconTint, renderingMode: .alwaysOriginal) {
                 let sz = symImg.size
@@ -428,7 +430,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             "◀▶▲▼ Select  •  ● Open",
             in: CGRect(x: 32, y: fullRect.maxY - 34, width: fullRect.width - 64, height: 18),
             font: MargTypography.uiPoppins(11, weight: .semibold),
-            color: UIColor(white: 0.88, alpha: 1.0),
+            color: palette.secondaryText,
             alignment: .center
         )
     }
@@ -515,6 +517,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         let anchor = CGPoint(x: fullRect.midX, y: 195)
         let metersPerPx = max(0.75, 3.0 / mapZoomScale)
         var basemapTilesDrawn = 0
+        var mapKitDrawn = false
 
         if let rider = nav.riderCoordinate {
             let cosLat = cos(rider.latitude * .pi / 180.0)
@@ -572,7 +575,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
                     tileFetcher.prefetchRouteCoordinates(nav.routePolyline, targetMetersPerPx: metersPerPx, kind: basemap)
                 }
             } else if basemap.isMapKit {
-                _ = mapKitProvider.drawSnapshotHeadingUp(
+                mapKitDrawn = mapKitProvider.drawSnapshotHeadingUp(
                     in: ctx,
                     riderCoordinate: CLLocationCoordinate2D(latitude: rider.latitude, longitude: rider.longitude),
                     headingDeg: nav.headingDegrees,
@@ -713,6 +716,18 @@ public final class TFTDisplayEngine: @unchecked Sendable {
                 in: CGRect(x: 138, y: fullRect.maxY - 46, width: 250, height: 12),
                 font: MargTypography.uiPoppins(8.5, weight: .medium),
                 color: snapshot.isLightTheme ? UIColor(white: 0.20, alpha: 0.78) : UIColor(white: 0.88, alpha: 0.74),
+                alignment: .center
+            )
+        }
+
+        if snapshot.dashBasemap.isMapKit && !mapKitDrawn && mapKitProvider.isPausedInBackgroundWithoutSnapshot {
+            let pauseRect = CGRect(x: 158, y: fullRect.maxY - 68, width: 210, height: 18)
+            fillRoundedRect(ctx, rect: pauseRect, radius: 9, color: UIColor.black.withAlphaComponent(0.72))
+            drawText(
+                "MapKit paused (phone locked)",
+                in: pauseRect.offsetBy(dx: 0, dy: 3),
+                font: MargTypography.uiPoppins(9.5, weight: .semibold),
+                color: UIColor(white: 0.92, alpha: 1.0),
                 alignment: .center
             )
         }
@@ -876,16 +891,16 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         let volRect = CGRect(x: 346, y: barY, width: 78, height: 28)
 
         fillRoundedRect(ctx, rect: prevRect, radius: 14, color: palette.cardFill)
-        fillRoundedRect(ctx, rect: playRect, radius: 14, color: UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1))
+        fillRoundedRect(ctx, rect: playRect, radius: 14, color: UIColor(red: 0.08, green: 0.64, blue: 0.30, alpha: 1))
         fillRoundedRect(ctx, rect: nextRect, radius: 14, color: palette.cardFill)
         fillRoundedRect(ctx, rect: volRect, radius: 14, color: palette.accentBlue.withAlphaComponent(0.20))
 
         drawText("< Prev", in: prevRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(11, weight: .bold), color: palette.primaryText, alignment: .center)
-        drawText(snapshot.media.isPlaying ? "Pause" : "Play", in: playRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(11, weight: .bold), color: .black, alignment: .center)
+        drawText(snapshot.media.isPlaying ? "Pause" : "Play", in: playRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(11, weight: .bold), color: .white, alignment: .center)
         drawText("Next >", in: nextRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(11, weight: .bold), color: palette.primaryText, alignment: .center)
         drawText("Vol \(snapshot.volumePercent)%", in: volRect.offsetBy(dx: 0, dy: 6), font: MargTypography.uiPoppins(10.5, weight: .bold), color: palette.accentBlue, alignment: .center)
 
-        drawText("▲▼ Vol  ◄► Track  • Menu", in: CGRect(x: 93, y: fullRect.maxY - 26, width: 340, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
+        drawText("▲▼ Vol • ◄► Track • • Play • Hold Menu", in: CGRect(x: 93, y: fullRect.maxY - 26, width: 340, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.secondaryText, alignment: .center)
     }
 
     // MARK: 3. Phone Screen (Incoming / Recent / Missed Calls Tabs + Joystick Hints)
@@ -893,14 +908,14 @@ public final class TFTDisplayEngine: @unchecked Sendable {
     private func drawPhoneScreen(in ctx: CGContext, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
         let fullW = CGFloat(width)
 
-        // Sub-Tab Pill Bar: Incoming | Recent | Missed (N)
-        let tabY: CGFloat = 24
+        // Sub-Tab Pill Bar: Incoming | Recent | Missed (N) — lowered to y=36 & tightened inside top circular bezel chord
+        let tabY: CGFloat = 36
         let tabH: CGFloat = 22
         let missedTitle = snapshot.missedCallsCount > 0 ? "Missed (\(snapshot.missedCallsCount))" : "Missed"
         let tabs: [(MargPhoneSubTab, String, CGRect)] = [
-            (.incoming, "Incoming", CGRect(x: 112, y: tabY, width: 92, height: tabH)),
-            (.recent, "Recent", CGRect(x: 212, y: tabY, width: 88, height: tabH)),
-            (.missed, missedTitle, CGRect(x: 308, y: tabY, width: 106, height: tabH))
+            (.incoming, "Incoming", CGRect(x: 127, y: tabY, width: 86, height: tabH)),
+            (.recent, "Recent", CGRect(x: 219, y: tabY, width: 82, height: tabH)),
+            (.missed, missedTitle, CGRect(x: 307, y: tabY, width: 92, height: tabH))
         ]
         for (tab, label, rect) in tabs {
             let active = (snapshot.phoneSubTab == tab)
@@ -990,15 +1005,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             }
         }
 
-        let hasFocusedRow: Bool = {
-            switch snapshot.phoneSubTab {
-            case .incoming: return false
-            case .recent: return !snapshot.recentCalls.isEmpty
-            case .missed: return !snapshot.missedCalls.isEmpty
-            }
-        }()
-        let phoneFooter = hasFocusedRow ? "◄► Tabs  ▲▼ List  • Call" : "◄► Tabs  ▲▼ List  • Menu"
-        drawText(phoneFooter, in: CGRect(x: 93, y: CGFloat(height) - 26, width: 340, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
+        drawText("◄► Tabs • ▲▼ List • Hold Menu", in: CGRect(x: 93, y: CGFloat(height) - 26, width: 340, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.secondaryText, alignment: .center)
     }
 
     // MARK: 4. Weather Screen (iOS Weather Live Atmospheric Effects)
@@ -1170,7 +1177,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             }
         }
 
-        drawText("• Menu  ◄► Switch", in: CGRect(x: 93, y: fullRect.maxY - 26, width: 340, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
+        drawText("◄► Switch • Hold Menu", in: CGRect(x: 93, y: fullRect.maxY - 26, width: 340, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.secondaryText, alignment: .center)
     }
 
     // MARK: 5. OBD-II & OSM Maps Vehicle Telemetry Screen (Zero When OBD Disconnected)
@@ -1201,7 +1208,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         if let fuelPoi = snapshot.osmRoad.nearestFuelLabel {
             drawText(fuelPoi, in: CGRect(x: osmRect.minX + 8, y: osmRect.minY + 50, width: osmRect.width - 16, height: 16), font: MargTypography.uiPoppins(10.5, weight: .regular), color: palette.mutedText, alignment: .center)
         }
-        drawText("• Menu  ◄► Switch", in: CGRect(x: 93, y: fullRect.maxY - 26, width: 340, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText, alignment: .center)
+        drawText("◄► Switch • Hold Menu", in: CGRect(x: 93, y: fullRect.maxY - 26, width: 340, height: 14), font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.secondaryText, alignment: .center)
     }
 
     // MARK: 6. TPMS Screen (32 PSI Recommended Baseline + PSI/bar Toggle)
@@ -1216,7 +1223,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         drawTPMSCard(in: ctx, rect: rightBox, title: "REAR", reading: snapshot.rearTPMS, alert: snapshot.rearAlert, showBar: snapshot.showTPMSInBar, palette: palette)
 
         drawCenteredText("Recommended: \(Int(snapshot.recommendedPSI)) PSI (±2 Normal)", y: circle.maxY - 58, circle: circle, font: MargTypography.uiPoppins(11, weight: .medium), color: palette.mutedText)
-        drawCenteredText("• Menu  ◄► Switch", y: circle.maxY - 30, circle: circle, font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.mutedText)
+        drawCenteredText("◄► Switch • Hold Menu", y: circle.maxY - 30, circle: circle, font: MargTypography.uiPoppins(9.5, weight: .medium), color: palette.secondaryText)
     }
 
     private func drawTPMSCard(in ctx: CGContext, rect: CGRect, title: String, reading: TPMSReading?, alert: TPMSAlertLevel, showBar: Bool, palette: TFTPalette) {

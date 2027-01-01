@@ -115,6 +115,13 @@ public final class MapKitDashSnapshotProvider: @unchecked Sendable {
         queue.sync { now < retryAfter }
     }
 
+    /// True when the phone is locked/backgrounded and no cached MapKit snapshot exists yet.
+    public var isPausedInBackgroundWithoutSnapshot: Bool {
+        queue.sync {
+            appStateLabel != "fg" && cachedImage == nil && (consecutiveBgTimeouts > 0 || lastError == "timeout")
+        }
+    }
+
     /// Minimum square snapshot size covering every corner of `canvasSize` rotated around `anchor`.
     /// For 526x300 and anchor (263, 195), returns ~660 pt.
     public static func requiredSquareSizePt(canvasSize: CGSize, anchor: CGPoint) -> CGFloat {
@@ -166,12 +173,11 @@ public final class MapKitDashSnapshotProvider: @unchecked Sendable {
         }
     }
 
+    /// Cancels in-flight snapshotters while retaining the last valid RAM snapshot so returning
+    /// to Free Ride while the phone is locked still displays the last known map instead of an empty grid.
     public func cancelAll() {
         queue.async { [weak self] in
             self?.cancelLocked()
-            self?.cachedImage = nil
-            self?.cachedCenter = nil
-            self?.cachedMetersPerPx = 0
         }
     }
 

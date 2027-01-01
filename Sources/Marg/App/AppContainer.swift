@@ -232,7 +232,7 @@ public final class AppContainer {
         joystickRouter.onScreenChanged = { [weak self] screen in
             guard let self else { return }
             self.diagnosticsLog.record(category: "Dash", message: "5-way joystick switched screen to \(screen.rawValue).")
-            if screen == .music {
+            if screen == .music && self.joystickRouter.rootScreen == .music {
                 let track = self.phoneMedia.currentTrack
                 if !track.title.isEmpty {
                     self.tripperConnection.sendNowPlaying(
@@ -242,21 +242,22 @@ public final class AppContainer {
                         isPlaying: track.isPlaying
                     )
                 }
-            } else {
-                // Release OEM yellow media strip so native clock/signal/temp stays visible outside Music.
-                self.tripperConnection.releaseOEMMediaBar()
             }
             if screen != .navigation {
                 self.tftEngine.exitNavigationToMenu()
             }
             self.pushTFTSnapshot()
         }
+        joystickRouter.onLeavingMusic = { [weak self] in
+            // Release OEM yellow media strip strictly on music -> non-music or music -> idle transitions.
+            self?.tripperConnection.releaseOEMMediaBar()
+        }
 
         // 2. Phone Media & CallKit -> K1G Tripper Dash metadata packets
         phoneMedia.onTrackChanged = { [weak self] track in
             guard let self else { return }
-            // Only send 05 17 55 (OEM media bar) when Music screen is active so Navigation never shows `|< >|`.
-            if self.joystickRouter.activeScreen == .music {
+            // Only send 05 17 55 (OEM media bar) when Music screen is actively displayed (not on .menu(1) or idle).
+            if self.joystickRouter.rootScreen == .music && !self.joystickRouter.isIdleOverlayVisible {
                 self.tripperConnection.sendNowPlaying(
                     title: track.title,
                     album: track.album,

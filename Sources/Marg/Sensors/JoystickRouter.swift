@@ -80,6 +80,9 @@ public final class JoystickRouter: ObservableObject {
     public var onCycleVoiceMode: (() -> Void)?
     public var onRecenterMap: (() -> Void)?
     public var onScreenChanged: ((TripperDashScreen) -> Void)?
+    /// Fired strictly when transitioning out of `.music` (to `.menu`, another sibling, or Idle overlay)
+    /// so `TripperConnectionManager` releases the OEM media bar (`05 17 AA`) only on real Music exits.
+    public var onLeavingMusic: (() -> Void)?
     public var onRequestImmediateFrame: (() -> Void)?
     public var phoneListCountProvider: ((MargPhoneSubTab) -> Int)?
 
@@ -120,10 +123,14 @@ public final class JoystickRouter: ObservableObject {
             return
         }
         if !isIdleOverlayVisible {
+            let wasInMusic = (rootScreen == .music)
             isIdleOverlayVisible = true
             consecutiveMovingFixes = 0
             lastActionSummary = "Idle Clock Overlay"
             DashAuditLogger.shared.log("IDLE", "state=shown elapsed=\(Int(elapsed))s screen=\(rootScreen.logLabel)")
+            if wasInMusic {
+                onLeavingMusic?()
+            }
             onIdleStateChanged?(true)
         }
     }
@@ -282,8 +289,8 @@ public final class JoystickRouter: ObservableObject {
         }
 
         // 3. Uniform Exit to 6-Function `.menu` from ANY sibling screen:
-        //    - Dedicated LHS Home/Back (`0x12` / `0x08` / `0x20`), long-press, OR `0x18` on all sub-screens.
-        //    - Stops active route ONLY when leaving `.navigation` via `exitNavigationToMenu()`.
+        //    - `0x18` (long center hold) is the primary OEM-safe Back-to-Menu key across all sub-screens.
+        //    - `0x12` / `0x08` / `0x20` (`.homeButton`) kept strictly as silent secondary fallback.
         if key == .homeButton || key == .centerLongPress || rawCode == 0x18 {
             if rootScreen == .navigation {
                 if let onExitNavigationToMenu {
@@ -294,8 +301,11 @@ public final class JoystickRouter: ObservableObject {
                 emitDecision(seq: seq, outcome: "handled", action: "exit_nav_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             } else {
                 let current = activeScreen
+                let wasInMusic = (rootScreen == .music)
                 returnToMenu(selecting: current)
-                onScreenChanged?(current)
+                if wasInMusic {
+                    onLeavingMusic?()
+                }
                 emitDecision(seq: seq, outcome: "handled", action: "back_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             }
             return
@@ -325,10 +335,9 @@ public final class JoystickRouter: ObservableObject {
                 onNextTrack?()
                 emitDecision(seq: seq, outcome: "handled", action: "music_next", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .centerTap:
-                // OEM-safe exit: BOTH 0x05 and 0x18 return to .menu(1) without touching OEM-contaminated 0x12.
-                returnToMenu(selecting: .music)
-                onScreenChanged?(.music)
-                emitDecision(seq: seq, outcome: "handled", action: "music_back_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
+                lastActionSummary = "Music: Play / Pause"
+                onTogglePlayPause?()
+                emitDecision(seq: seq, outcome: "handled", action: "music_play_pause", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             default:
                 emitDecision(seq: seq, outcome: "ignored_unmapped", action: "music_unmapped", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
             }
@@ -406,9 +415,8 @@ public final class JoystickRouter: ObservableObject {
                     onPhoneCallBack?(phoneSubTab, phoneListCursor)
                     emitDecision(seq: seq, outcome: "handled", action: "phone_callback", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
                 } else {
-                    // OEM-safe exit: when Incoming or Recent/Missed list is empty, short 0x05 returns to menu(2) without touching 0x12.
+                    // Trigger default-focused `← Menu` chip when list is empty / No Active Call.
                     returnToMenu(selecting: .phone)
-                    onScreenChanged?(.phone)
                     emitDecision(seq: seq, outcome: "handled", action: "phone_select_back_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
                 }
             default:
@@ -428,10 +436,8 @@ public final class JoystickRouter: ObservableObject {
                 cycleSibling(delta: 1)
                 emitDecision(seq: seq, outcome: "handled", action: "tpms_next_screen", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .centerTap:
-                // OEM-safe exit: 0x05 returns to menu(5) without triggering RE's 0x12 modal.
-                returnToMenu(selecting: .tpms)
-                onScreenChanged?(.tpms)
-                emitDecision(seq: seq, outcome: "handled", action: "tpms_back_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
+                lastActionSummary = "TPMS: Refresh"
+                emitDecision(seq: seq, outcome: "handled", action: "tpms_refresh", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             default:
                 emitDecision(seq: seq, outcome: "ignored_unmapped", action: "tpms_unmapped", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
             }
@@ -445,11 +451,8 @@ public final class JoystickRouter: ObservableObject {
                 cycleSibling(delta: 1)
                 emitDecision(seq: seq, outcome: "handled", action: "sibling_next", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .centerTap:
-                // OEM-safe exit: 0x05 returns directly to .menu(selectedIndex:) without triggering RE's 0x12 modal.
-                let current = activeScreen
-                returnToMenu(selecting: current)
-                onScreenChanged?(current)
-                emitDecision(seq: seq, outcome: "handled", action: "sibling_back_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
+                lastActionSummary = "\(activeScreen.rawValue): Refresh"
+                emitDecision(seq: seq, outcome: "handled", action: "sibling_refresh", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             default:
                 emitDecision(seq: seq, outcome: "ignored_unmapped", action: "sibling_unmapped", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
             }
@@ -488,9 +491,13 @@ public final class JoystickRouter: ObservableObject {
     }
 
     public func selectScreen(_ screen: TripperDashScreen) {
+        let wasInMusic = (rootScreen == .music)
         isIdleOverlayVisible = false
         rootScreen = DashRootScreen(screen: screen)
         lastActionSummary = "Opened \(screen.rawValue)"
+        if wasInMusic && screen != .music {
+            onLeavingMusic?()
+        }
         onScreenChanged?(screen)
     }
 
