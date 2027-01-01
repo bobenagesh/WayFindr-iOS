@@ -325,9 +325,10 @@ public final class JoystickRouter: ObservableObject {
                 onNextTrack?()
                 emitDecision(seq: seq, outcome: "handled", action: "music_next", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             case .centerTap:
-                lastActionSummary = "Music: Play / Pause"
-                onTogglePlayPause?()
-                emitDecision(seq: seq, outcome: "handled", action: "music_play_pause", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
+                // OEM-safe exit: BOTH 0x05 and 0x18 return to .menu(1) without touching OEM-contaminated 0x12.
+                returnToMenu(selecting: .music)
+                onScreenChanged?(.music)
+                emitDecision(seq: seq, outcome: "handled", action: "music_back_to_menu", focusBefore: focusBefore, startNs: startNs, dirtyFrame: true)
             default:
                 emitDecision(seq: seq, outcome: "ignored_unmapped", action: "music_unmapped", focusBefore: focusBefore, startNs: startNs, dirtyFrame: false)
             }

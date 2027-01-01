@@ -654,8 +654,8 @@ final class MargCoreTests: XCTestCase {
         let router = JoystickRouter()
         router.phoneListCountProvider = { _ in 0 }
 
-        // 0x05 exits obd, tpms, weather, and phone (empty/incoming) directly to .menu without needing 0x12
-        let oemSafeTargets: [(TripperDashScreen, Int)] = [(.phone, 2), (.weather, 3), (.obd, 4), (.tpms, 5)]
+        // 0x05 exits music, obd, tpms, weather, and phone (empty/incoming) directly to .menu without needing 0x12
+        let oemSafeTargets: [(TripperDashScreen, Int)] = [(.music, 1), (.phone, 2), (.weather, 3), (.obd, 4), (.tpms, 5)]
         for (screen, idx) in oemSafeTargets {
             router.selectScreen(screen)
             router.handle(key: .centerTap, rawCode: 0x05)
