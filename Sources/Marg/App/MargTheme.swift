@@ -176,7 +176,6 @@ public enum MargNavigationMarkerStyle: String, CaseIterable, Codable, Sendable, 
 
 public enum MargMapProviderOption: String, CaseIterable, Codable, Sendable, Identifiable {
     case osm = "OSM"
-    case googleMaps = "Google"
     case appleMaps = "Apple"
 
     public var id: String { rawValue }
@@ -184,9 +183,17 @@ public enum MargMapProviderOption: String, CaseIterable, Codable, Sendable, Iden
     public var displayTitle: String {
         switch self {
         case .osm: return "OSM"
-        case .googleMaps: return "Google Maps"
         case .appleMaps: return "Apple Maps"
         }
+    }
+
+    /// Safely decodes a stored `UserDefaults` value; legacy `"Google"` / `"google"` / `"google_maps"` falls back to `.osm`.
+    public static func fromStoredRawValue(_ raw: String?) -> MargMapProviderOption {
+        guard let raw else { return .osm }
+        if let parsed = MargMapProviderOption(rawValue: raw) {
+            return parsed
+        }
+        return .osm
     }
 }
 
@@ -274,18 +281,12 @@ public final class MargAppearanceSettings: ObservableObject {
         } else {
             self.navigationMarker = .himalayan450
         }
-        if let rawMap = UserDefaults.standard.string(forKey: "com.marg.nav.mapProvider"),
-           let parsedMap = MargMapProviderOption(rawValue: rawMap) {
-            self.mapProvider = parsedMap
-        } else {
-            self.mapProvider = .osm
-        }
-        if let rawBasemap = UserDefaults.standard.string(forKey: "com.marg.tft.dashBasemap"),
-           let parsedBasemap = DashBasemapKind(rawValue: rawBasemap) {
-            self.dashBasemap = parsedBasemap
-        } else {
-            self.dashBasemap = .cartoDark
-        }
+        self.mapProvider = MargMapProviderOption.fromStoredRawValue(
+            UserDefaults.standard.string(forKey: "com.marg.nav.mapProvider")
+        )
+        self.dashBasemap = DashBasemapKind.fromStoredRawValue(
+            UserDefaults.standard.string(forKey: "com.marg.tft.dashBasemap")
+        )
         if UserDefaults.standard.object(forKey: "com.marg.tft.showMapKitLegalNotice") != nil {
             self.showMapKitLegalNotice = UserDefaults.standard.bool(forKey: "com.marg.tft.showMapKitLegalNotice")
         } else {

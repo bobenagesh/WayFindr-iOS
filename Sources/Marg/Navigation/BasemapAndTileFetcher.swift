@@ -76,6 +76,38 @@ public enum DashBasemapKind: String, CaseIterable, Codable, Identifiable, Sendab
 
     public var isRasterTileProvider: Bool { !isMapKit }
 
+    /// Safely decodes a persisted `UserDefaults` rawValue, migrating legacy `"google"` / `"google_maps"`
+    /// or unknown values to `.cartoDark` (or `.osmStandard` if CARTO key is absent) without returning nil.
+    public static func fromStoredRawValue(
+        _ raw: String?,
+        hasCartoKey: Bool = (MapTileConfig.cartoAPIKey != nil)
+    ) -> DashBasemapKind {
+        if let raw, let parsed = DashBasemapKind(rawValue: raw) {
+            return parsed
+        }
+        return hasCartoKey ? .cartoDark : .osmStandard
+    }
+
+    /// Resolves the effective render basemap for the current app lifecycle state WITHOUT mutating
+    /// the user's saved `UserDefaults` preference.
+    /// When backgrounded on Apple MapKit, automatically switches to the matching CARTO style
+    /// (`mapkit_dark` -> `carto_dark_all`, `mapkit_light` -> `carto_light_all`), or `osm_standard` if unkeyed.
+    public static func resolveEffectiveBasemap(
+        selected: DashBasemapKind,
+        isBackgrounded: Bool,
+        hasCartoKey: Bool = (MapTileConfig.cartoAPIKey != nil)
+    ) -> DashBasemapKind {
+        guard isBackgrounded else { return selected }
+        switch selected {
+        case .appleMapKitDark:
+            return hasCartoKey ? .cartoDark : .osmStandard
+        case .appleMapKitLight:
+            return hasCartoKey ? .cartoLight : .osmStandard
+        default:
+            return selected
+        }
+    }
+
     public var policy: BasemapPolicy {
         switch self {
         case .cartoDark:

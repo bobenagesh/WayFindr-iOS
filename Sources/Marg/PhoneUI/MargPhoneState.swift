@@ -4,7 +4,7 @@
 //
 //  Stage 2: Observable Phone UI State Stores
 //  - MargDashboardState (Connection, Nav, Voice Guidance, Live Diagnostics Mirror)
-//  - MargDestinationStore (Saved Destinations + Google Maps Share URL Parser)
+//  - MargDestinationStore (Saved Destinations + Shared Map URL Parser)
 //  - MargRideHistoryStore (Totals + 3 Latest Rides with Vector Route Tracks)
 //  - MargIdleWallpaperStore (Idle Dash Wallpapers: Photo / Dynamic Road)
 //
@@ -94,7 +94,7 @@ public final class MargDashboardState: ObservableObject {
     }
 }
 
-// MARK: - 2. Saved Destinations & Google Maps Share Parser
+// MARK: - 2. Saved Destinations & Shared Map URL Parser
 
 @MainActor
 public final class MargDestinationStore: ObservableObject {
@@ -169,17 +169,17 @@ public final class MargDestinationStore: ObservableObject {
         save()
     }
 
-    /// Parses coordinates from shared Google Maps URLs (`@lat,lon`, `q=lat,lon`, `ll=lat,lon`, or `marg://`).
+    /// Parses coordinates from shared map URLs (`@lat,lon`, `q=lat,lon`, `ll=lat,lon`, or `marg://`).
     @discardableResult
     public func importFromSharedURL(_ rawString: String) -> MargSavedDestination? {
         let trimmed = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
         if let coords = Self.extractCoordinates(from: trimmed) {
-            let label = Self.extractPlaceName(from: trimmed) ?? "Shared Google Maps Pin"
+            let label = Self.extractPlaceName(from: trimmed) ?? "Shared Map Pin"
             let dest = MargSavedDestination(
                 name: label,
-                subtitle: "Imported from Google Maps (\(MargSanitizedLogger.redactCoordinate(lat: coords.latitude, lon: coords.longitude)))",
+                subtitle: "Imported from map link (\(MargSanitizedLogger.redactCoordinate(lat: coords.latitude, lon: coords.longitude)))",
                 coordinate: coords
             )
             saved.insert(dest, at: 0)
@@ -188,7 +188,7 @@ public final class MargDestinationStore: ObservableObject {
             return dest
         }
 
-        lastImportNotice = "Paste a full Google Maps URL containing coordinates (e.g. @18.7186,73.3849)."
+        lastImportNotice = "Paste a map URL containing coordinates (e.g. @18.7186,73.3849)."
         return nil
     }
 

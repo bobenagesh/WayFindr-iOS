@@ -308,7 +308,7 @@ public struct HomeView: View {
                 icon: "mappin.and.ellipse",
                 tint: Color(red: 0.055, green: 0.647, blue: 0.914),
                 title: "Destinations",
-                subtitle: "Saved & Google Maps"
+                subtitle: "Saved & Map Links"
             ) {
                 isDestinationsPresented = true
             }

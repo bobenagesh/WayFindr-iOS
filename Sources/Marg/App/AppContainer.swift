@@ -346,7 +346,7 @@ public final class AppContainer {
         switch provider {
         case .appleMaps:
             navigationCoordinator.mapProvider = AppleMapsProvider()
-        case .osm, .googleMaps:
+        case .osm:
             navigationCoordinator.mapProvider = OSRMAndOpenFreeMapProvider()
         }
     }

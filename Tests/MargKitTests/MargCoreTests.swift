@@ -150,13 +150,13 @@ final class MargCoreTests: XCTestCase {
 
     // MARK: - 5. Destination URL Parser & Privacy Redaction
 
-    func testGoogleMapsCoordinateExtraction() {
-        let atURL = "https://www.google.com/maps/place/Lonavala/@18.7546,73.4062,14z"
+    func testMapLinkCoordinateExtraction() {
+        let atURL = "https://maps.example.com/place/Lonavala/@18.7546,73.4062,14z"
         let c1 = MargDestinationStore.extractCoordinates(from: atURL)
         XCTAssertEqual(c1?.latitude ?? 0, 18.7546, accuracy: 0.0001)
         XCTAssertEqual(c1?.longitude ?? 0, 73.4062, accuracy: 0.0001)
 
-        let qURL = "https://maps.google.com/?q=18.4508,73.4281"
+        let qURL = "https://maps.example.com/?q=18.4508,73.4281"
         let c2 = MargDestinationStore.extractCoordinates(from: qURL)
         XCTAssertEqual(c2?.latitude ?? 0, 18.4508, accuracy: 0.0001)
         XCTAssertEqual(c2?.longitude ?? 0, 73.4281, accuracy: 0.0001)
@@ -724,5 +724,52 @@ final class MargCoreTests: XCTestCase {
         XCTAssertFalse(OSRMAndOpenFreeMapProvider.shouldFallbackToOSRM(after: CellularHTTPError.cancelled, taskCancelled: false))
         XCTAssertFalse(OSRMAndOpenFreeMapProvider.shouldFallbackToOSRM(after: CellularHTTPError.timeout, taskCancelled: true))
         XCTAssertTrue(OSRMAndOpenFreeMapProvider.shouldFallbackToOSRM(after: CellularHTTPError.timeout, taskCancelled: false))
+    }
+
+    func testMapKitBackgroundFallbackToCartoOrOSMAndForegroundRestore() {
+        // Backgrounded with CARTO key: mapkit_dark -> carto_dark_all, mapkit_light -> carto_light_all
+        let darkSelected: DashBasemapKind = .appleMapKitDark
+        let lightSelected: DashBasemapKind = .appleMapKitLight
+
+        XCTAssertEqual(
+            DashBasemapKind.resolveEffectiveBasemap(selected: darkSelected, isBackgrounded: true, hasCartoKey: true),
+            .cartoDark
+        )
+        XCTAssertEqual(
+            DashBasemapKind.resolveEffectiveBasemap(selected: lightSelected, isBackgrounded: true, hasCartoKey: true),
+            .cartoLight
+        )
+
+        // Foreground restores original selected MapKit style without mutating persisted preference
+        XCTAssertEqual(
+            DashBasemapKind.resolveEffectiveBasemap(selected: darkSelected, isBackgrounded: false, hasCartoKey: true),
+            .appleMapKitDark
+        )
+        XCTAssertEqual(
+            DashBasemapKind.resolveEffectiveBasemap(selected: lightSelected, isBackgrounded: false, hasCartoKey: true),
+            .appleMapKitLight
+        )
+
+        // Backgrounded WITHOUT CARTO key: falls back cleanly to osm_standard
+        XCTAssertEqual(
+            DashBasemapKind.resolveEffectiveBasemap(selected: darkSelected, isBackgrounded: true, hasCartoKey: false),
+            .osmStandard
+        )
+        XCTAssertEqual(
+            DashBasemapKind.resolveEffectiveBasemap(selected: lightSelected, isBackgrounded: true, hasCartoKey: false),
+            .osmStandard
+        )
+    }
+
+    func testLegacyGoogleStoredPreferencesDecodeSafely() {
+        XCTAssertEqual(MargMapProviderOption.fromStoredRawValue("Google"), .osm)
+        XCTAssertEqual(MargMapProviderOption.fromStoredRawValue("google"), .osm)
+        XCTAssertEqual(MargMapProviderOption.fromStoredRawValue("google_maps"), .osm)
+        XCTAssertEqual(MargMapProviderOption.fromStoredRawValue("Apple"), .appleMaps)
+        XCTAssertEqual(MargMapProviderOption.fromStoredRawValue("OSM"), .osm)
+
+        XCTAssertEqual(DashBasemapKind.fromStoredRawValue("google", hasCartoKey: true), .cartoDark)
+        XCTAssertEqual(DashBasemapKind.fromStoredRawValue("google_maps", hasCartoKey: false), .osmStandard)
+        XCTAssertEqual(DashBasemapKind.fromStoredRawValue("mapkit_dark", hasCartoKey: true), .appleMapKitDark)
     }
 }

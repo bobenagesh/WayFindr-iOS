@@ -5,7 +5,7 @@
 //  Stage 2: @main SwiftUI Entry Point
 //  - Plain `let container` (zero high-frequency root App.body re-renders)
 //  - 1.5s "Saarathi" SplashView -> HomeView (strictly zero TFT preview on phone)
-//  - Handles incoming Google Maps / marg:// / saarathi:// shared destination URLs
+//  - Handles incoming shared map / marg:// / saarathi:// destination URLs
 //
 
 import SwiftUI

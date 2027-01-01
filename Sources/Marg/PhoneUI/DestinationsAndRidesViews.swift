@@ -2,7 +2,7 @@
 //  DestinationsAndRidesViews.swift
 //  Marg (Saarathi — Royal Enfield Tripper Dash & Apple CarPlay Companion)
 //
-//  - DestinationsView (Quick Home/Work/Favourite Presets + Google Maps Import + Saved Pins)
+//  - DestinationsView (Quick Home/Work/Favourite Presets + Map Link Import + Saved Pins)
 //  - RidesView (Summary Totals + Export All CSV + Per-Ride GPX Export & Delete)
 //  - IdleWallpaperSheet (Adjustable Upper-Dome 526x300 Zoom / X-Y Pan / Dim Editor)
 //
@@ -53,8 +53,8 @@ public struct DestinationsView: View {
                     }
                 }
 
-                Section("Share from Google Maps") {
-                    TextField("Paste Google Maps link (e.g. @18.7186,73.3849)", text: $sharedURLText)
+                Section("Share Map Link") {
+                    TextField("Paste map link with coordinates (e.g. @18.7186,73.3849)", text: $sharedURLText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(MargTypography.poppins(13))
@@ -62,7 +62,7 @@ public struct DestinationsView: View {
                     Button {
                         if let imported = destinationStore.importFromSharedURL(sharedURLText) {
                             sharedURLText = ""
-                            container.diagnosticsLog.record(category: "Destinations", message: "Imported '\(imported.name)' from Google Maps link.")
+                            container.diagnosticsLog.record(category: "Destinations", message: "Imported '\(imported.name)' from map link.")
                         }
                     } label: {
                         Label("Import & Build Route", systemImage: "square.and.arrow.down.fill")
@@ -186,7 +186,7 @@ public struct DestinationsView: View {
     }
 }
 
-// MARK: - 1b. In-App Map Search & Pin Picker (OSM / Google / Apple Maps — Zero Manual Lat/Long)
+// MARK: - 1b. In-App Map Search & Pin Picker (OSM / Apple Maps — Zero Manual Lat/Long)
 
 public struct InAppMapLocationPickerSheet: View {
     public let container: AppContainer

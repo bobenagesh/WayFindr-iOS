@@ -4,7 +4,7 @@
 //
 //  Stage 6: Pluggable Map & Road Routing Abstraction
 //  - Default zero-key provider: OSRM road routing + OpenFreeMap vector style + OSM Nominatim search.
-//  - Clean protocol so Google Maps / MapLibre / Mappls adapters can be swapped in without touching UI or CarPlay.
+//  - Clean protocol so OSM / Valhalla / MapKit / MapLibre adapters can be swapped in without touching UI or CarPlay.
 //
 
 import CoreLocation

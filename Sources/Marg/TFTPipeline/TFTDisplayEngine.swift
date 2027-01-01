@@ -50,6 +50,9 @@ public final class TFTDisplayEngine: @unchecked Sendable {
     private let himalayanMarkerImage: CGImage?
     private let tileFetcher = CellularTileFetcher()
     private let mapKitProvider = MapKitDashSnapshotProvider()
+    private var isAppBackgrounded: Bool = false
+    private var lastEffectiveBasemap: DashBasemapKind?
+    nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
     #if DEBUG
     /// Debug-only isolation toggle: fills 526x300 with solid Red -> Green -> Blue (1 s each) to isolate RTP transport from UI rendering.
     public var debugRGBTestPatternEnabled: Bool = false
@@ -99,10 +102,32 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             self.himalayanMarkerImage = nil
         }
         createPixelBufferPool()
+        registerLifecycleObservers()
     }
 
     deinit {
+        lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
         stop()
+    }
+
+    private func registerLifecycleObservers() {
+        let nc = NotificationCenter.default
+        let bgObs = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.renderQueue.async { [weak self] in
+                guard let self else { return }
+                self.isAppBackgrounded = true
+                if self.isRunning { self.renderNextFrame() }
+            }
+        }
+        let fgObs = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.mapKitProvider.handleAppDidBecomeActive()
+            self?.renderQueue.async { [weak self] in
+                guard let self else { return }
+                self.isAppBackgrounded = false
+                if self.isRunning { self.renderNextFrame() }
+            }
+        }
+        lifecycleObservers = [bgObs, fgObs]
     }
 
     public func updateSnapshot(_ snapshot: TFTRenderSnapshot) {
@@ -468,14 +493,13 @@ public final class TFTDisplayEngine: @unchecked Sendable {
         )
     }
 
-    // MARK: 1. Navigation Screen (Full Upper-Dome OSM / Google Styled Map + Turn Card + Himalayan 450)
+    // MARK: 1. Navigation Screen (Full Upper-Dome OSM / Apple Maps Styled Map + Turn Card + Himalayan 450)
 
     private func drawNavigationScreen(in ctx: CGContext, fullRect: CGRect, circle: CGRect, snapshot: TFTRenderSnapshot, palette: TFTPalette) {
         let nav = snapshot.navigation
-        let isGoogle = (snapshot.mapProvider == .googleMaps)
         let isApple = (snapshot.mapProvider == .appleMaps)
 
-        // 1. Full-bleed styled vector map canvas across 526x300 (OSM vs Google vs Apple Maps palette)
+        // 1. Full-bleed styled vector map canvas across 526x300 (OSM vs Apple Maps palette)
         let mapBg: UIColor
         let roadColor: UIColor
         let routeColor: UIColor
@@ -484,10 +508,6 @@ public final class TFTDisplayEngine: @unchecked Sendable {
                 mapBg = UIColor(red: 0.96, green: 0.96, blue: 0.94, alpha: 1)
                 roadColor = UIColor(red: 0.85, green: 0.87, blue: 0.90, alpha: 1)
                 routeColor = UIColor(red: 0.00, green: 0.48, blue: 1.00, alpha: 1) // Apple Maps Blue
-            } else if isGoogle {
-                mapBg = UIColor(red: 0.94, green: 0.95, blue: 0.94, alpha: 1)
-                roadColor = UIColor(red: 1.0, green: 0.92, blue: 0.65, alpha: 1)
-                routeColor = UIColor(red: 0.10, green: 0.45, blue: 0.91, alpha: 1)
             } else {
                 mapBg = UIColor(red: 0.95, green: 0.96, blue: 0.98, alpha: 1)
                 roadColor = UIColor(red: 0.82, green: 0.86, blue: 0.91, alpha: 1)
@@ -498,10 +518,6 @@ public final class TFTDisplayEngine: @unchecked Sendable {
                 mapBg = UIColor(red: 0.07, green: 0.09, blue: 0.15, alpha: 1)
                 roadColor = UIColor(red: 0.18, green: 0.22, blue: 0.31, alpha: 1)
                 routeColor = UIColor(red: 0.04, green: 0.52, blue: 1.00, alpha: 1) // Apple Maps Dark Blue
-            } else if isGoogle {
-                mapBg = UIColor(red: 0.11, green: 0.14, blue: 0.18, alpha: 1)
-                roadColor = UIColor(red: 0.22, green: 0.27, blue: 0.34, alpha: 1)
-                routeColor = UIColor(red: 0.26, green: 0.52, blue: 0.96, alpha: 1)
             } else {
                 mapBg = UIColor(red: 0.05, green: 0.08, blue: 0.13, alpha: 1)
                 roadColor = UIColor(red: 0.12, green: 0.17, blue: 0.25, alpha: 1)
@@ -556,8 +572,27 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             }
             ctx.strokePath()
 
-            // Layer 3: Active basemap (CARTO / OSM Standard raster tiles via cellular NWConnection, or Apple MapKit snapshot)
-            let basemap = snapshot.dashBasemap
+            // Layer 3: Active basemap with automatic Apple MapKit -> CARTO (or OSM) background fallback
+            let selectedBasemap = snapshot.dashBasemap
+            let basemap = DashBasemapKind.resolveEffectiveBasemap(
+                selected: selectedBasemap,
+                isBackgrounded: isAppBackgrounded
+            )
+            if let prev = lastEffectiveBasemap, prev != basemap {
+                if isAppBackgrounded && selectedBasemap.isMapKit && !basemap.isMapKit {
+                    DashAuditLogger.shared.log(
+                        "MAP",
+                        "bg_fallback from=\(selectedBasemap.policy.cacheID) to=\(basemap.policy.cacheID) reason=app_backgrounded"
+                    )
+                } else if !isAppBackgrounded && !prev.isMapKit && basemap.isMapKit {
+                    DashAuditLogger.shared.log(
+                        "MAP",
+                        "fg_restore from=\(prev.policy.cacheID) to=\(basemap.policy.cacheID) reason=app_active"
+                    )
+                }
+            }
+            lastEffectiveBasemap = basemap
+
             if basemap.isRasterTileProvider {
                 tileFetcher.setActiveKind(basemap)
                 basemapTilesDrawn = tileFetcher.drawTilesHeadingUp(
@@ -701,18 +736,22 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             ctx.restoreGState()
         }
 
-        // 4. Un-rotated bottom safe-area attribution text (CARTO, OSM Standard, or Apple Maps legal notice).
+        // 4. Un-rotated bottom safe-area attribution text for the effective basemap (CARTO, OSM, or Apple Maps).
         // Never draw CARTO attribution when CARTO is unconfigured and zero tiles were drawn.
-        let isUnconfiguredCarto = (snapshot.dashBasemap.cartoStyle != nil && MapTileConfig.cartoAPIKey == nil && basemapTilesDrawn == 0)
+        let effectiveBasemap = DashBasemapKind.resolveEffectiveBasemap(
+            selected: snapshot.dashBasemap,
+            isBackgrounded: isAppBackgrounded
+        )
+        let isUnconfiguredCarto = (effectiveBasemap.cartoStyle != nil && MapTileConfig.cartoAPIKey == nil && basemapTilesDrawn == 0)
         let showAttr: Bool
-        if snapshot.dashBasemap.isMapKit {
+        if effectiveBasemap.isMapKit {
             showAttr = snapshot.showMapKitLegalNotice
         } else {
             showAttr = !isUnconfiguredCarto && basemapTilesDrawn > 0
         }
         if showAttr {
             drawText(
-                snapshot.dashBasemap.policy.attributionText,
+                effectiveBasemap.policy.attributionText,
                 in: CGRect(x: 138, y: fullRect.maxY - 46, width: 250, height: 12),
                 font: MargTypography.uiPoppins(8.5, weight: .medium),
                 color: snapshot.isLightTheme ? UIColor(white: 0.20, alpha: 0.78) : UIColor(white: 0.88, alpha: 0.74),
@@ -720,7 +759,7 @@ public final class TFTDisplayEngine: @unchecked Sendable {
             )
         }
 
-        if snapshot.dashBasemap.isMapKit && !mapKitDrawn && mapKitProvider.isPausedInBackgroundWithoutSnapshot {
+        if effectiveBasemap.isMapKit && !mapKitDrawn && mapKitProvider.isPausedInBackgroundWithoutSnapshot {
             let pauseRect = CGRect(x: 158, y: fullRect.maxY - 68, width: 210, height: 18)
             fillRoundedRect(ctx, rect: pauseRect, radius: 9, color: UIColor.black.withAlphaComponent(0.72))
             drawText(
