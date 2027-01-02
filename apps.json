@@ -18,7 +18,18 @@
       "localizedDescription": "Native SwiftUI companion for the Royal Enfield Tripper Dash (RE_MCM5_*) and Apple CarPlay. Features autonomous Wi-Fi K1G handshake, full-bleed 526x300 H.264 RTP screen-off projection, 5-way handlebar joystick control across 6 dash screens (Navigation, Music with album art, Phone, iOS-style Weather, OBD-II + OSM telemetry, TPMS 32 PSI alerts), Himalayan 450 rider marker, and iOS Liquid Glass phone hub.",
       "tintColor": "#22C55E",
       "category": "navigation",
-      "versions": [],
+      "versions": [
+        {
+          "version": "2.1.0",
+          "buildVersion": "2.1.0",
+          "date": "2026-12-30T12:59:35Z",
+          "localizedDescription": "WayFindr iOS 2.1.0 verified unsigned release (SHA-256: 3b9b0dffc52f...).",
+          "downloadURL": "https://github.com/bobenagesh/WayFindr-iOS/releases/download/v2.1.0/Marg-unsigned.ipa",
+          "size": 4837659,
+          "sha256": "3b9b0dffc52fea8edd624323e56a133c248f7c8763bd33c3bf6e90e27e3ca773",
+          "minOSVersion": "18.0"
+        }
+      ],
       "appPermissions": {
         "entitlements": [],
         "privacy": {
