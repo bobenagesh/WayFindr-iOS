@@ -18,17 +18,28 @@
       "localizedDescription": "Native SwiftUI companion for the Royal Enfield Tripper Dash (RE_MCM5_*) and Apple CarPlay. Features autonomous Wi-Fi K1G handshake, full-bleed 526x300 H.264 RTP screen-off projection, 5-way handlebar joystick control across 6 dash screens (Navigation, Music with album art, Phone, iOS-style Weather, OBD-II + OSM telemetry, TPMS 32 PSI alerts), Himalayan 450 rider marker, and iOS Liquid Glass phone hub.",
       "tintColor": "#22C55E",
       "category": "navigation",
-      "versions": [],
+      "versions": [
+        {
+          "version": "2.3.2",
+          "buildVersion": "2.3.2",
+          "date": "2027-01-01T07:31:19Z",
+          "localizedDescription": "Marg (Saarathi) iOS 2.3.2 verified unsigned release (SHA-256: 20cca28520c8...).",
+          "downloadURL": "https://github.com/bobenagesh/WayFindr-iOS/releases/download/v2.3.2/Marg-unsigned.ipa",
+          "size": 5099243,
+          "sha256": "20cca28520c8e47ffed28f1fc9cdd10d4dcc64008eceddf15fe086e2f436492e",
+          "minOSVersion": "18.0"
+        }
+      ],
       "appPermissions": {
         "entitlements": [],
         "privacy": {
-          "NSLocationWhenInUseUsageDescription": "Saarathi uses your location for OSRM turn-by-turn motorcycle navigation, GPS health, speed tracking, and ride history.",
-          "NSLocationAlwaysAndWhenInUseUsageDescription": "Saarathi uses background location to keep streaming turn-by-turn navigation to your Royal Enfield Tripper Dash and Apple CarPlay while the phone screen is off.",
+          "NSAppleMusicUsageDescription": "Saarathi forwards active song title, album, artist, and album art to your Tripper Dash with handlebar playback controls.",
           "NSBluetoothAlwaysUsageDescription": "Saarathi uses Bluetooth to passively read Bosch TPMS tire pressure broadcasts and connect to read-only BLE OBD-II ELM327 adapters.",
-          "NSMotionUsageDescription": "Uses device motion sensors to measure motorcycle lean angle and cornering G-force.",
           "NSLocalNetworkUsageDescription": "Saarathi connects over local Wi-Fi (192.168.1.1 UDP 2000/2002/5000) to the Royal Enfield Tripper Dash TFT unit and optionally to fallback Wi-Fi ELM327 OBD-II adapters.",
-          "NSPhotoLibraryUsageDescription": "Saarathi lets you choose photos from your library for idle Royal Enfield Tripper Dash wallpapers.",
-          "NSAppleMusicUsageDescription": "Saarathi forwards active song title, album, artist, and album art to your Tripper Dash with handlebar playback controls."
+          "NSLocationAlwaysAndWhenInUseUsageDescription": "Saarathi uses background location to keep streaming turn-by-turn navigation to your Royal Enfield Tripper Dash and Apple CarPlay while the phone screen is off.",
+          "NSLocationWhenInUseUsageDescription": "Saarathi uses your location for OSRM turn-by-turn motorcycle navigation, GPS health, speed tracking, and ride history.",
+          "NSMotionUsageDescription": "Uses device motion sensors to measure motorcycle lean angle and cornering G-force.",
+          "NSPhotoLibraryUsageDescription": "Saarathi lets you choose photos from your library for idle Royal Enfield Tripper Dash wallpapers."
         }
       }
     }
